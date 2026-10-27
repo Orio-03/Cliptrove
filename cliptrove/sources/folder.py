@@ -25,10 +25,11 @@ RECORDERS = {  # what can be picked for a folder in Settings
     "obs": "OBS Studio",
     "medal": "Medal",
     "gg": "SteelSeries GG files",
+    "cliptrove": "Cliptrove's own recordings",
     "other": "Other",
 }
 SHORT = {"nvidia": "NVIDIA", "amd": "AMD ReLive", "xbox": "Xbox Game Bar", "obs": "OBS", "medal": "Medal",
-         "gg": "SteelSeries GG"}
+         "gg": "SteelSeries GG", "cliptrove": "Cliptrove"}
 
 # Audio stream names that only say "this is audio"
 GENERIC_TRACK_NAMES = {"", "soundhandler", "sound media handler", "core media audio", "audiohandler", "audio",

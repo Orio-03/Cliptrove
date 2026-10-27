@@ -1069,8 +1069,10 @@ function renderPredictions() {
 
 // ---------- settings ----------
 let setInfo = null, setDirty = false, setBusy = false;
+let recInfo = null;  // Cliptrove's own recorder (GET /api/recording)
 async function loadSettings() {
   try { setInfo = await getJSON('/api/settings'); } catch (e) { toast(e.message, true); return; }
+  try { recInfo = await getJSON('/api/recording'); } catch (e) { recInfo = null; }
   if (state.view === 'settings') renderSettings(true);
 }
 const toggle = (id, on, disabled, label) => `<label class="switch" title="${esc(label)}"><input type="checkbox" id="${id}"${on ? ' checked' : ''}${disabled ? ' disabled' : ''} aria-label="${esc(label)}"><i></i></label>`;
@@ -1107,6 +1109,7 @@ function renderSettings(fetched) {
     + `<div class="srow"><span class="sic">${ic('save')}</span><div class="stxt"><span class="mono" title="${esc(s.exportDir.path)}">${esc(s.exportDir.path)}</span></div>`
     + `<button class="btn sm" type="button" data-act="export-pick">Change…</button>${s.exportDir.custom ? '<button class="btn sm" type="button" data-act="export-default">Use default</button>' : ''}`
     + `<button class="btn sm" type="button" data-act="open-export">${ic('folder')} Open</button></div></section>`
+    + recSection()
     + `<section class="sblock"><h3>Start with Windows</h3><div class="srow"><span class="sic">${ic('power')}</span><div class="stxt"><b>Run Cliptrove in the background</b>`
     + `<span class="sub">${s.autostart.supported ? `Starts when you sign in, so your clips are always at <span class="mono">http://127.0.0.1:${s.port}</span>. No window, and it does almost nothing while you’re not using it.` : 'Only available on Windows.'}</span></div>`
     + `${toggle('setAuto', s.autostart.enabled, !s.autostart.supported, 'Start with Windows')}</div></section>`
@@ -1117,6 +1120,36 @@ function renderSettings(fetched) {
     + `<span>Version</span><span>Cliptrove ${esc(s.appVersion)}</span><button class="btn sm" type="button" data-act="rescan">${ic('refresh')} Look for new clips</button>`
     + `<span>Running</span><span class="dim">${s.background ? 'In the background' + (s.autostart.enabled ? ', and it starts with Windows' : '') : 'Until a few minutes after you close this tab'}</span><button class="btn sm" type="button" data-act="quit">${ic('power')} Quit Cliptrove</button>`
     + '</div></section>';
+}
+function recSection() {
+  const r = recInfo;
+  if (!r || !r.supported) return '';
+  const c = r.settings, on = c.enabled;
+  const what = `Press <b>${esc(c.hotkey)}</b> to save the last ${c.seconds} seconds`;
+  let sub;
+  if (r.state === 'starting') sub = 'Starting…';
+  else if (r.state === 'error') sub = `<span class="bad">${esc(r.error || 'Recording stopped')}</span>`;
+  else if (on && r.state === 'on') sub = `Recording. ${what}. ` + (!c.split ? 'Sound is on one track.'
+    : r.chatOpen ? 'Discord’s sound goes on the Chat track.' : 'Discord isn’t open, so the Chat track is silent.');
+  else sub = `Cliptrove records your screen and keeps the last ${Math.round(c.keep / 60)} minutes, on your PC only. ${what} as a clip, with Game, Chat and Mic on separate tracks.`;
+  const problems = [r.hotkeyError, r.saveError].filter(Boolean).map(m => `<span class="sub bad">${esc(m)}</span>`).join('');
+  const last = r.lastClip ? `<span class="sub">Last saved: ${esc(r.lastClip.game || 'Desktop')}, ${Math.round(r.lastClip.seconds)}s</span>` : '';
+  const lens = [15, 30, 60, 90, 120].map(n => `<option value="${n}"${n === c.seconds ? ' selected' : ''}>${n} seconds</option>`).join('');
+  return `<section class="sblock"><h3>Recording <span class="dim">(preview)</span></h3>`
+    + `<div class="srow${on ? '' : ' off'}"><span class="sic">${ic('camera')}</span><div class="stxt"><b>Record instant replays</b><span class="sub">${sub}</span>${problems}${last}</div>`
+    + `${toggle('setRec', on, r.state === 'starting', 'Record instant replays')}</div>`
+    + `<div class="srow"><span class="sic">${ic('save')}</span><div class="stxt"><b>Clips are saved to</b><span class="mono" title="${esc(r.folder)}">${esc(r.folder)}</span></div>`
+    + `<select class="select" id="setRecLen" aria-label="Clip length">${lens}</select>`
+    + `<button class="btn sm" type="button" data-act="rec-save"${r.state === 'on' ? '' : ' disabled'}>Save a clip now</button></div></section>`;
+}
+async function setRecording(patch, msg) {
+  if (recInfo) recInfo.state = patch.enabled ? 'starting' : recInfo.state;
+  if (state.view === 'settings') renderSettings(true);
+  try {
+    recInfo = await post('/api/recording', patch);
+    toast(recInfo.state === 'error' ? recInfo.error : msg);
+  } catch (err) { toast(err.message, true); try { recInfo = await getJSON('/api/recording'); } catch (e) {} }
+  if (state.view === 'settings') renderSettings(true);
 }
 const setFolders = () => setInfo.folders.map(f => ({path: f.path, recorder: f.recorder, enabled: f.enabled}));
 async function saveSettings(patch, msg) {
@@ -1153,6 +1186,8 @@ $('setBody').addEventListener('change', async e => {
     } catch (err) { t.checked = !t.checked; toast(err.message, true); }
     return;
   }
+  if (t.id === 'setRec') return setRecording({enabled: t.checked}, t.checked ? `Recording. Press ${recInfo.settings.hotkey} to save a clip` : 'Recording is off');
+  if (t.id === 'setRecLen') return setRecording({seconds: +t.value}, `Clips will be ${t.value} seconds long`);
   if (t.dataset.act === 'recorder') {
     const folders = setFolders();
     folders[+t.closest('[data-i]').dataset.i].recorder = t.value;
@@ -1163,7 +1198,12 @@ $('setBody').addEventListener('click', async e => {
   const b = e.target.closest('button[data-act]');
   if (!b) return;
   const act = b.dataset.act;
-  if (act === 'remove') {
+  if (act === 'rec-save') {
+    b.disabled = true;
+    try { recInfo = await post('/api/recording/save', {}); toast('Clip saved'); }
+    catch (err) { toast(err.message, true); }
+    if (state.view === 'settings') renderSettings(true);
+  } else if (act === 'remove') {
     const folders = setFolders();
     folders.splice(+b.closest('[data-i]').dataset.i, 1);
     saveSettings({folders}, 'Folder removed (its files weren’t touched)');

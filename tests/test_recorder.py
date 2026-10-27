@@ -1,0 +1,144 @@
+"""The recorder's parts that don't need a screen or sound card. Run with:  python -m unittest discover tests"""
+import datetime as dt
+import os
+import tempfile
+import unittest
+
+from tests import support  # noqa: F401  (temporary data folder for the whole run)
+from cliptrove import hotkey, recorder, settings, wasapi
+from cliptrove.names import parse_name
+
+
+class Settings(unittest.TestCase):
+    def test_defaults_and_ranges(self):
+        cfg = recorder.normalize(None)
+        self.assertEqual((cfg["enabled"], cfg["seconds"], cfg["hotkey"], cfg["split"]), (False, 30, "Alt+F10", True))
+        cfg = recorder.normalize({"seconds": 9999, "fps": "60", "enabled": "yes", "hotkey": "ctrl+shift+s",
+                                  "chatApp": "nope", "method": "made-up", "keep": 30})
+        self.assertEqual(cfg["seconds"], 30)  # out of range: the default
+        self.assertEqual(cfg["fps"], 60)
+        self.assertIs(cfg["enabled"], False)
+        self.assertEqual(cfg["hotkey"], "Ctrl+Shift+S")
+        self.assertEqual((cfg["chatApp"], cfg["method"]), ("discord", ""))
+        self.assertEqual(recorder.normalize({"seconds": 90, "keep": 60})["keep"], 90)  # keeps at least one clip
+
+    def test_saved_with_the_other_settings(self):
+        cfg = settings.normalize({"recording": {"enabled": True, "seconds": 60, "method": "amd"}})
+        self.assertEqual((cfg["recording"]["enabled"], cfg["recording"]["seconds"], cfg["recording"]["method"]),
+                         (True, 60, "amd"))
+        self.assertIs(settings.normalize({})["recording"]["enabled"], False)
+
+
+class Pieces(unittest.TestCase):
+    def make(self, rows):
+        folder = tempfile.mkdtemp()
+        p = recorder.Pieces(folder)
+        with open(p.list_file, "w", encoding="utf-8") as f:
+            f.writelines(f"{n},{s},{e}\n" for n, s, e in rows)
+        for n, _, _ in rows:
+            open(os.path.join(folder, n), "wb").close()
+        return p
+
+    def test_video_start_is_the_earliest_guess(self):
+        p = self.make([("piece000000.ts", "0.0", "2.0")])
+        self.assertTrue(p.poll(10 * wasapi.HNS))
+        self.assertEqual(p.video_start, 8 * wasapi.HNS)
+        with open(p.list_file, "a", encoding="utf-8") as f:
+            f.write("piece000001.ts,2.0,4.0\n")
+        p.poll(12 * wasapi.HNS + wasapi.HNS // 2)  # written late: doesn't move the start
+        self.assertEqual(p.video_start, 8 * wasapi.HNS)
+        self.assertFalse(p.poll(13 * wasapi.HNS))  # nothing new
+        self.assertEqual(len(p.done), 2)
+
+    def test_old_pieces_are_deleted(self):
+        rows = [(f"piece{i:06d}.ts", str(i * 2.0), str(i * 2.0 + 2)) for i in range(10)]
+        p = self.make(rows)
+        p.poll(0)
+        p.prune(6)
+        self.assertEqual([os.path.basename(x[0]) for x in p.done][0], "piece000007.ts")
+        self.assertFalse(os.path.exists(os.path.join(p.folder, "piece000000.ts")))
+        self.assertTrue(os.path.exists(os.path.join(p.folder, "piece000009.ts")))
+        self.assertEqual([x[1] for x in p.covering(15.5, 18.5)], [14.0, 16.0, 18.0])
+
+    def test_clips_start_on_a_keyframe(self):
+        done = [("a", 10.0, 12.0), ("b", 12.0, 14.0)]
+        self.assertEqual(recorder.keyframe_before(done, 12.7), 12.0)
+        self.assertEqual(recorder.keyframe_before(done, 13.2), 13.0)
+        self.assertEqual(recorder.keyframe_before(done, 5.0), 10.0)  # before the oldest piece: its start
+
+
+class Timeline(unittest.TestCase):
+    def setUp(self):
+        self.out = bytearray()
+        self.t = wasapi.Timeline(0, self.out.extend)
+
+    def frames(self):
+        return len(self.out) // wasapi.FRAME
+
+    def test_gaps_become_silence(self):
+        self.t.add(b"\x01" * wasapi.FRAME * 480, 0)
+        self.t.add(b"\x02" * wasapi.FRAME * 480, wasapi.HNS // 2)  # half a second later
+        self.assertEqual(self.frames(), wasapi.RATE // 2 + 480)
+        self.assertEqual(self.out[-1], 2)
+        self.assertEqual(self.out[480 * wasapi.FRAME], 0)  # the gap
+
+    def test_small_jitter_is_left_alone(self):
+        self.t.add(b"\x01" * wasapi.FRAME * 480, 0)
+        self.t.add(b"\x01" * wasapi.FRAME * 480, 15 * wasapi.HNS // 1000)  # 5 ms late
+        self.assertEqual(self.frames(), 960)
+
+    def test_overlap_is_dropped(self):
+        self.t.add(b"\x01" * wasapi.FRAME * wasapi.RATE, 0)  # one second
+        self.t.add(b"\x02" * wasapi.FRAME * wasapi.RATE, wasapi.HNS // 2)  # starts half a second too early
+        self.assertEqual(self.frames(), wasapi.RATE * 3 // 2)
+
+    def test_quiet_tracks_keep_up(self):
+        self.t.idle(2 * wasapi.HNS)
+        self.assertEqual(self.frames(), 2 * wasapi.RATE - wasapi.Timeline.IDLE_LAG)
+        self.t.idle(2 * wasapi.HNS)
+        self.assertEqual(self.frames(), 2 * wasapi.RATE - wasapi.Timeline.IDLE_LAG)
+
+
+class ChatApp(unittest.TestCase):
+    def test_the_first_process_is_followed(self):
+        procs = {10: ("explorer.exe", 1), 20: ("discord.exe", 10), 21: ("discord.exe", 20), 22: ("discord.exe", 20),
+                 30: ("game.exe", 10)}
+        self.assertEqual(wasapi.root_process(procs, {"discord.exe"}), 20)
+        self.assertIsNone(wasapi.root_process(procs, {"teamspeak.exe"}))
+
+    def test_tracks(self):
+        s = wasapi.sources(20)
+        self.assertEqual((s["Game"], s["Chat"], s["Mic"]),
+                         (("app", 20, wasapi.EXCLUDE), ("app", 20, wasapi.INCLUDE), ("mic",)))
+        s = wasapi.sources(None, mic=False)
+        self.assertEqual((s["Game"][2], s["Chat"], s["Mic"]), (wasapi.EXCLUDE, ("silence",), ("silence",)))
+
+
+class Shortcut(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(hotkey.parse("Alt+F10"), (hotkey.MODS["alt"], 0x79))
+        self.assertEqual(hotkey.parse("ctrl + shift + s"), (hotkey.MODS["ctrl"] | hotkey.MODS["shift"], ord("S")))
+        self.assertEqual(hotkey.label("alt+f10"), "Alt+F10")
+        for bad in ("F10", "Alt+", "Hyper+F1", "Alt+Banana"):
+            with self.assertRaises(ValueError, msg=bad):
+                hotkey.parse(bad)
+
+
+class Names(unittest.TestCase):
+    def test_the_library_reads_saved_clips(self):
+        when = dt.datetime(2026, 10, 27, 21, 4, 33)
+        name = recorder.clip_name("Counter-Strike 2", when)
+        self.assertEqual(name, "Counter-Strike 2 2026.10.27 - 21.04.33.mp4")
+        p = parse_name(os.path.splitext(name)[0])
+        self.assertEqual((p.game, p.when), ("Counter-Strike 2", when))
+        self.assertEqual(recorder.clip_name(None, when), "Desktop 2026.10.27 - 21.04.33.mp4")
+
+    def test_game_from_the_window(self):
+        self.assertEqual(recorder.game_name("VALORANT  ", "VALORANT-Win64-Shipping"), "VALORANT")
+        self.assertEqual(recorder.game_name("", "cs2"), "cs2")
+        self.assertEqual(recorder.game_name("Rocket League®", "RocketLeague"), "Rocket League")
+        self.assertIsNone(recorder.game_name("Program Manager", "explorer"))
+
+
+if __name__ == "__main__":
+    unittest.main()

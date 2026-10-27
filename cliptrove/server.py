@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import APP_NAME, __version__, autostart, clipboard, paths
+from . import APP_NAME, __version__, autostart, clipboard, hotkey, paths, recorder
 from .library import Library, describe
 from .media import Media
 from .util import open_folder
@@ -50,6 +50,8 @@ class App:
         self.dialog_lock = threading.Lock()
         self.httpd = None
         self.background = False
+        self.recorder = recorder.Recorder(self.media.ffmpeg, on_saved=self.clip_saved)
+        self.hotkey = None
 
     def seen(self):
         self.last_seen = self.library.last_seen = time.time()
@@ -59,6 +61,70 @@ class App:
             print("  " + describe(ch))
         self.worker = threading.Thread(target=self.library.work, daemon=True)
         self.worker.start()
+        if self.library.cfg["recording"]["enabled"]:
+            threading.Thread(target=self.apply_recording, name="recording-start", daemon=True).start()
+
+    # ----- Cliptrove's own recorder -----
+
+    def apply_recording(self):
+        """Start or stop recording, and the shortcut, to match the settings."""
+        cfg = self.library.cfg["recording"]
+        if self.hotkey and (not cfg["enabled"] or self.hotkey.text != cfg["hotkey"]):
+            self.hotkey.stop()
+            self.hotkey = None
+        if not cfg["enabled"]:
+            self.recorder.stop()
+            return
+        if self.recorder.state == "on" and self.recorder.cfg != cfg:
+            self.recorder.stop()  # settings changed: start again with the new ones
+        try:
+            self.recorder.start(cfg)
+        except Exception as e:
+            print("Couldn't start recording:", e)
+            if cfg["method"]:  # what worked before doesn't now (a new graphics card?): look again next time
+                self.library.update_recording({"method": ""})
+            return
+        if self.recorder.method != cfg["method"]:
+            self.library.update_recording({"method": self.recorder.method})
+            self.recorder.cfg = self.library.cfg["recording"]
+        if not self.hotkey and hotkey.supported():
+            self.hotkey = hotkey.Hotkey(cfg["hotkey"], self.save_replay)
+            self.hotkey.start()
+            self.hotkey.ready.wait(2)
+            if self.hotkey.error:
+                print(self.hotkey.error)
+
+    def save_replay(self):
+        threading.Thread(target=self._save_replay, name="replay-save", daemon=True).start()
+
+    def _save_replay(self):
+        try:
+            self.recorder.save()
+        except Exception as e:
+            print("Couldn't save a clip:", e)
+            self.recorder.last_error = str(e)
+
+    def clip_saved(self, path):
+        folder = self.recorder.cfg["folder"] or recorder.default_folder()
+        if self.library.add_recordings_folder(folder):
+            print(f"Added {folder} to your clip sources")
+        try:
+            self.library.refresh()
+        except Exception as e:
+            print("Couldn't re-read the library:", e)
+
+    def recording_info(self):
+        info = self.recorder.status()
+        cfg = self.library.cfg["recording"]
+        info.update(settings=cfg, folder=cfg["folder"] or recorder.default_folder(),
+                    hotkeyError=self.hotkey.error if self.hotkey else None, saveError=self.recorder.last_error)
+        return info
+
+    def set_recording(self, body):
+        changes = {k: v for k, v in body.items() if k in recorder.DEFAULTS and k != "method"}
+        self.library.update_recording(changes)
+        self.apply_recording()
+        return self.recording_info()
 
     def page(self):
         try:
@@ -278,6 +344,8 @@ def make_handler(app):
                     return self.send_json(app.settings_info())
                 if parts[:2] == ["api", "setup"]:
                     return self.send_json(app.setup_info())
+                if parts[:2] == ["api", "recording"]:
+                    return self.send_json(app.recording_info())
                 if parts[:2] == ["api", "analytics"]:
                     return self.send_json(app.library.predictions())
                 self.fail(404, "Not found")
@@ -344,6 +412,11 @@ def make_handler(app):
                 if path == "/api/quit":
                     app.quit()
                     return self.send_json({"ok": True})
+                if path == "/api/recording":
+                    return self.send_json(app.set_recording(body if isinstance(body, dict) else {}))
+                if path == "/api/recording/save":
+                    out = app.recorder.save()
+                    return self.send_json(dict(app.recording_info(), saved=out))
                 if path == "/api/rescan":
                     lib.folder_sig = None
                     lib.refresh(wait=3)
@@ -428,6 +501,8 @@ def watchdog(app, httpd):
     while True:
         time.sleep(10)
         idle = time.time() - app.last_seen
+        if app.recorder.state == "on":
+            continue  # recording: keep going, so the shortcut works with the tab closed
         if not app.media.busy() and ((app.page_loaded and idle > IDLE_EXIT) or (not app.page_loaded and idle > 600)):
             print("The tab was closed, so Cliptrove has stopped.")
             httpd.shutdown()
@@ -477,4 +552,7 @@ def serve(port, background=False, open_browser=True):
         pass
     finally:
         app.library.stop()
+        if app.hotkey:
+            app.hotkey.stop()
+        app.recorder.stop()
         httpd.server_close()

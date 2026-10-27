@@ -710,6 +710,29 @@ class Library:
             self.refresh(wait=3)
         return {"total": len(self.clips), "scan": self.scan_status()}
 
+    def update_recording(self, changes):
+        """Change the recorder's settings (merged into the saved ones); returns them."""
+        with self.lock:
+            cfg = dict(self.cfg, recording=dict(self.cfg["recording"], **changes))
+            cfg = settings.normalize(cfg)
+            settings.save(cfg)
+            self.cfg = cfg
+            return dict(cfg["recording"])
+
+    def add_recordings_folder(self, path):
+        """Make sure clips saved by Cliptrove's recorder show up: their folder becomes a clip source."""
+        with self.lock:
+            if any(path_key(f["path"]) == path_key(path) for f in self.cfg["sources"]["folders"]):
+                return False
+            cfg = dict(self.cfg, sources=dict(self.cfg["sources"]))
+            cfg["sources"]["folders"] = self.cfg["sources"]["folders"] + [
+                {"path": path, "recorder": "cliptrove", "enabled": True}]
+            cfg = settings.normalize(cfg)
+            settings.save(cfg)
+            self.cfg = cfg
+            self.folder_sig = None
+            return True
+
     def update_settings(self, body):
         """Change where clips come from and where copies go; the library is re-read straight away."""
         with self.lock:
