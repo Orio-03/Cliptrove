@@ -41,7 +41,7 @@ VIDEO = [
 ]
 FILTERS = ("vsrc_amf", "ddagrab", "hwdownload")  # checked in the bundled ffmpeg by the Windows smoke test
 DEFAULTS = {"enabled": False, "seconds": 30, "keep": 120, "fps": 60, "rate": 40, "monitor": 0, "hotkey": "Alt+F10",
-            "split": True, "chatApp": "discord", "mic": True, "micDevice": "", "audioSetupDone": False, "folder": "",
+            "split": True, "chatApp": "discord", "mic": True, "micDevice": "", "audioSetupDone": False, "popup": True, "folder": "",
             "method": ""}
 
 
@@ -61,7 +61,7 @@ def normalize(cfg):
     num("rate", 5, 150)
     num("monitor", 0, 8)
     out["keep"] = max(out["keep"], out["seconds"])
-    for key in ("enabled", "split", "mic", "audioSetupDone"):
+    for key in ("enabled", "split", "mic", "audioSetupDone", "popup"):
         if isinstance(cfg.get(key), bool):
             out[key] = cfg[key]
     if cfg.get("chatApp") in list(wasapi.CHAT_APPS) + ["none"]:

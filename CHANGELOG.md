@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **Recording (preview, off unless you turn it on).** Cliptrove can record instant replays itself: it keeps the last few minutes of your screen and saves a clip when you press Alt+F10. Your game, your chat app (Discord, TeamSpeak or your browser) and your mic go on separate tracks, without virtual audio devices. A short setup asks which chat app and mic to use and shows a live meter for each track. Works with SteelSeries Sonar's virtual mic.
+- **Recording (preview, off unless you turn it on).** Cliptrove can record instant replays itself: it keeps the last few minutes of your screen and saves a clip when you press Alt+F10. Your game, your chat app (Discord, TeamSpeak or your browser) and your mic go on separate tracks, without virtual audio devices. A short setup asks which chat app and mic to use and shows a live meter for each track. Works with SteelSeries Sonar's virtual mic. A small popup in the top-left corner says when a clip is saved (it doesn't take focus from your game, and you can turn it off).
 - **Fixed:** named audio tracks in MP4 clips from folders (Game, Chat, Mic...) showed as Track 1, 2, 3 with newer versions of ffmpeg.
 
 ## [0.5.0] - 2026-10-24

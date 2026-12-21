@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import APP_NAME, __version__, autostart, clipboard, hotkey, paths, recorder, wasapi
+from . import APP_NAME, __version__, autostart, clipboard, hotkey, overlay, paths, recorder, wasapi
 from .library import Library, describe
 from .media import Media
 from .util import open_folder
@@ -77,7 +77,12 @@ class App:
             self.recorder.stop()
             return
         if self.recorder.state == "on" and self.recorder.cfg != cfg:
-            self.recorder.stop()  # settings changed: start again with the new ones
+            live = ("seconds", "popup", "hotkey", "audioSetupDone")  # used when saving: no need to start again
+            if {k: v for k, v in self.recorder.cfg.items() if k not in live} == \
+                    {k: v for k, v in cfg.items() if k not in live}:
+                self.recorder.cfg = dict(cfg)
+            else:
+                self.recorder.stop()  # settings changed: start again with the new ones
         try:
             self.recorder.start(cfg)
         except Exception as e:
@@ -104,8 +109,14 @@ class App:
         except Exception as e:
             print("Couldn't save a clip:", e)
             self.recorder.last_error = str(e)
+            if (self.recorder.cfg or {}).get("popup", True):
+                overlay.show("Couldn't save the clip", str(e), ok=False)
 
     def clip_saved(self, path):
+        clip = self.recorder.last_clip or {}
+        if (self.recorder.cfg or {}).get("popup", True):
+            secs = round(clip.get("seconds") or 0)
+            overlay.show("Clip saved", " · ".join(x for x in (clip.get("game") or "", f"{secs} seconds") if x))
         folder = self.recorder.cfg["folder"] or recorder.default_folder()
         if self.library.add_recordings_folder(folder):
             print(f"Added {folder} to your clip sources")

@@ -4,6 +4,7 @@ import datetime as dt
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from tests import support  # noqa: F401  (temporary data folder for the whole run)
 from cliptrove import hotkey, recorder, settings, wasapi
@@ -22,6 +23,18 @@ class Settings(unittest.TestCase):
         self.assertEqual(cfg["hotkey"], "Ctrl+Shift+S")
         self.assertEqual((cfg["chatApp"], cfg["method"]), ("discord", ""))
         self.assertEqual(recorder.normalize({"seconds": 90, "keep": 60})["keep"], 90)  # keeps at least one clip
+
+    def test_popup_setting(self):
+        self.assertTrue(recorder.normalize({})["popup"])  # on unless turned off
+        self.assertFalse(recorder.normalize({"popup": False})["popup"])
+        self.assertTrue(recorder.normalize({"popup": "no"})["popup"])  # not a yes/no: the default
+
+    def test_popup_does_nothing_off_windows(self):
+        from cliptrove import overlay
+        with mock.patch.object(overlay, "supported", return_value=False), \
+                mock.patch.object(overlay, "_Card") as card:
+            overlay.show("Clip saved", "15 seconds")
+        card.assert_not_called()
 
     def test_audio_choices(self):
         cfg = recorder.normalize({"split": False, "chatApp": "browser", "mic": False, "micDevice": "{0.0.1}.{x}",

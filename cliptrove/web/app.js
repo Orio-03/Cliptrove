@@ -1142,7 +1142,9 @@ function recSection() {
     + `<button class="btn sm" type="button" data-act="rec-audio">Change…</button></div>`
     + `<div class="srow"><span class="sic">${ic('save')}</span><div class="stxt"><b>Clips are saved to</b><span class="mono" title="${esc(r.folder)}">${esc(r.folder)}</span></div>`
     + `<select class="select" id="setRecLen" aria-label="Clip length">${lens}</select>`
-    + `<button class="btn sm" type="button" data-act="rec-save"${r.state === 'on' ? '' : ' disabled'}>Save a clip now</button></div></section>`;
+    + `<button class="btn sm" type="button" data-act="rec-save"${r.state === 'on' ? '' : ' disabled'}>Save a clip now</button></div>`
+    + `<div class="srow"><span class="sic">${ic('check')}</span><div class="stxt"><b>Show a popup when a clip is saved</b><span class="sub">A small card in the top-left corner of your screen for a few seconds. It doesn’t take focus from your game. Games in exclusive fullscreen hide it.</span></div>`
+    + `${toggle('setRecPopup', c.popup, false, 'Show a popup when a clip is saved')}</div></section>`;
 }
 function recAudioSummary(c) {
   if (!c.audioSetupDone) return 'Not set up yet: you’ll be asked when you turn recording on.';
@@ -1198,6 +1200,7 @@ $('setBody').addEventListener('change', async e => {
   }
   if (t.id === 'setRec' && t.checked && !recInfo.settings.audioSetupDone) { t.checked = false; return openAudioSetup(true); }
   if (t.id === 'setRec') return setRecording({enabled: t.checked}, t.checked ? `Recording. Press ${recInfo.settings.hotkey} to save a clip` : 'Recording is off');
+  if (t.id === 'setRecPopup') return setRecording({popup: t.checked}, t.checked ? 'You’ll see a popup when a clip is saved' : 'No popup when a clip is saved');
   if (t.id === 'setRecLen') return setRecording({seconds: +t.value}, `Clips will be ${t.value} seconds long`);
   if (t.dataset.act === 'recorder') {
     const folders = setFolders();
