@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Delete clips.** The Delete button in the player (or the Delete key) moves a clip's file to the Recycle Bin, so you can restore it from there. Works for saved copies too.
+- **Player volume that stays put.** A volume slider next to the mute button sets the overall volume for every clip, and Cliptrove remembers it (and mute) next time. The Up and Down arrows change it.
 - **Fixed:** named audio tracks in MP4 clips from folders (Game, Chat, Mic...) showed as Track 1, 2, 3 with newer versions of ffmpeg.
 
 ## [0.5.0] - 2026-10-24
