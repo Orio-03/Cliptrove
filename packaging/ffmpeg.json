@@ -1,8 +1,8 @@
 {
-  "about": "The ffmpeg that comes with the Windows app: BtbN's LGPL build (the Windows builds ffmpeg.org links to), pinned so every release ships the same tested copy. To update it, pick a newer win64-lgpl-shared zip from https://github.com/BtbN/FFmpeg-Builds/releases and copy its sha256 from that release's checksums.sha256.",
+  "about": "The ffmpeg that comes with the Windows app: BtbN's LGPL build (the Windows builds ffmpeg.org links to), pinned so every release ships the same tested copy. BtbN deletes its daily builds after about a month but keeps the last one of each month, so always pin a month-end build. To update it, pick a win64-lgpl-shared zip from a month-end release at https://github.com/BtbN/FFmpeg-Builds/releases and copy its sha256 from that release's checksums.sha256.",
   "version": "9.0.2",
-  "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-20-13-08/ffmpeg-n9.0.2-29-g6dfaba896f-win64-lgpl-shared-9.0.zip",
-  "sha256": "c39750c8dfe849e4389843e5f4af51e8062a6d6a3e8b74c1fd7e469594ef68e2",
-  "source": "https://github.com/FFmpeg/FFmpeg/commit/6dfaba896f",
-  "build_scripts": "https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-10-20-13-08"
+  "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-lgpl-shared-9.0.zip",
+  "sha256": "e907b01fa4783913151237e37df2a10fa97d99a1598a021bf59d4ae62ffed4c0",
+  "source": "https://github.com/FFmpeg/FFmpeg/commit/7adfbe40dc",
+  "build_scripts": "https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-10-31-12-59"
 }
