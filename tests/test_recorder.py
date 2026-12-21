@@ -134,6 +134,16 @@ class ChatApp(unittest.TestCase):
         self.assertEqual(wasapi.game_apps(procs, playing, {10, 50}), {2, 30})
         self.assertEqual(wasapi.game_apps(procs, playing, {50}), {2, 11, 30})  # not split: chat (its child playing) is Game too
 
+    def test_device_clocks(self):
+        fix, ms = wasapi.ClockFix(), wasapi.HNS // 1000
+        now = 1_000_000 * wasapi.HNS
+        self.assertEqual(fix(now - 20 * ms, now), now - 20 * ms)  # on Windows' clock: left alone
+        self.assertEqual(fix(0, now), now)  # no timestamp: when it arrived
+        late = now - 51 * 3600 * wasapi.HNS  # SteelSeries Sonar's mic: two days off
+        self.assertEqual(fix(late, now), now)
+        self.assertEqual(fix(late + 10 * ms, now + 12 * ms), now + 10 * ms)  # then follows the device's timing
+        self.assertEqual(fix(now + 30 * ms, now + 50 * ms), now + 30 * ms)  # back on Windows' clock
+
     def test_mixing(self):
         a = array.array("h", [1000, -1000, 30000, -30000]).tobytes()
         b = array.array("h", [500, 500, 10000, -10000]).tobytes()

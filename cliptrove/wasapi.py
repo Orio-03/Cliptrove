@@ -392,6 +392,24 @@ def game_apps(procs, playing, leave_out):
     return {pid for pid in found if _tree_of(procs.get(pid, ("", 0))[1], procs, found) is None}
 
 
+class ClockFix:
+    """Puts a device's timestamps on Windows' clock. Most devices already use it (their sound arrives about 20 ms
+    after its timestamp), but some virtual ones don't: SteelSeries Sonar's mic is about two days off, which would
+    put all of its sound far in the past. When a device is more than a second off, it's lined up with the time its
+    sound arrives, keeping the device's own steady timing from then on."""
+    LIMIT = HNS
+
+    def __init__(self):
+        self.shift = 0
+
+    def __call__(self, ts, now):
+        if not ts:
+            return now
+        if abs(now - (ts + self.shift)) > self.LIMIT:
+            self.shift = 0 if abs(now - ts) <= self.LIMIT else now - ts
+        return ts + self.shift
+
+
 class Timeline:
     """Keeps a track on the shared clock: sound goes where its timestamp says (gaps become silence, overlaps are
     dropped), so it stays in step even when nothing plays for a while."""
@@ -498,6 +516,7 @@ class Track(threading.Thread):
             _method(client, 10)(client)  # Start
             self.error = None
             data, frames, bflags = ctypes.c_void_p(), ctypes.c_uint(), ctypes.c_uint()
+            clock = ClockFix()
             pos, qpc, size = ctypes.c_ulonglong(), ctypes.c_ulonglong(), ctypes.c_uint()
             while not self._stop.is_set() and not self._switch.is_set():
                 kernel32.WaitForSingleObject(event, 20)
@@ -509,7 +528,7 @@ class Track(threading.Thread):
                     chunk = bytes(n * FRAME) if bflags.value & _SILENT or not data else \
                         ctypes.string_at(data, n * FRAME)
                     give_back(capture, n)
-                    self.timeline.add(chunk, qpc.value or now_hns())
+                    self.timeline.add(chunk, clock(qpc.value, now_hns()))
                     next_size(capture, ctypes.byref(size))
                 self.timeline.idle(now_hns())
             _method(client, 11)(client)  # Stop
