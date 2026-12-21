@@ -5,7 +5,8 @@
               "folders": [{"path": "C:\\\\Users\\\\you\\\\Videos\\\\Radeon ReLive", "recorder": "amd", "enabled": true}]},
   "exportDir": "",   (empty: "Edited Clips" inside your first clips folder)
   "port": 48650,
-  "setupDone": true  (false until the first-start setup is finished or skipped)
+  "setupDone": true,  (false until the first-start setup is finished or skipped)
+  "recording": {"enabled": false, "seconds": 30, "hotkey": "Alt+F10", ...}  (Cliptrove's own recorder: recorder.py)
 }
 """
 import configparser
@@ -14,13 +15,13 @@ import glob
 import os
 import sys
 
-from . import paths
+from . import paths, recorder
 from .sources.folder import RECORDERS, count_videos
 from .util import load_json, path_key, save_json
 
 DEFAULT_PORT = 48650
 DEFAULTS = {"version": 1, "sources": {"gg": {"enabled": True}, "folders": []}, "exportDir": "", "port": DEFAULT_PORT,
-            "setupDone": True}
+            "setupDone": True, "recording": recorder.normalize({})}
 
 
 def clean_folders(folders):
@@ -49,6 +50,7 @@ def normalize(cfg):
     port = cfg.get("port")
     out["port"] = port if isinstance(port, int) and 1024 <= port <= 65535 else DEFAULT_PORT
     out["setupDone"] = cfg.get("setupDone", True) is not False  # settings saved before setup existed count as done
+    out["recording"] = recorder.normalize(cfg.get("recording"))
     return out
 
 

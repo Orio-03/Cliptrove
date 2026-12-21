@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Recording (preview, off unless you turn it on).** Cliptrove can record instant replays itself: it keeps the last few minutes of your screen and saves a clip when you press Alt+F10. Your game, your chat app (Discord, TeamSpeak or your browser) and your mic go on separate tracks, without virtual audio devices. A short setup asks which chat app and mic to use and shows a live meter for each track. Works with SteelSeries Sonar's virtual mic. A small popup in the top-left corner says when a clip is saved (it doesn't take focus from your game, and you can turn it off).
 - **Delete clips.** The Delete button in the player (or the Delete key) moves a clip's file to the Recycle Bin, so you can restore it from there. Works for saved copies too.
 - **Player volume that stays put.** A volume slider next to the mute button sets the overall volume for every clip, and Cliptrove remembers it (and mute) next time. The Up and Down arrows change it.
 - **Fixed:** named audio tracks in MP4 clips from folders (Game, Chat, Mic...) showed as Track 1, 2, 3 with newer versions of ffmpeg.

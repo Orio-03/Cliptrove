@@ -609,6 +609,16 @@ details.how p{margin:8px 0 0;color:var(--muted);max-width:760px}
 .setup-card .srow+.srow{margin-top:10px}
 .cmd{display:flex;align-items:center;gap:8px;margin-top:10px}
 .cmd code{flex:1;min-width:0;font-family:var(--font-mono);font-size:13px;padding:8px 10px;border-radius:8px;background:var(--panel);border:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tracks-check{display:flex;flex-direction:column;gap:10px}
+.trk{display:grid;grid-template-columns:150px 1fr 92px;gap:6px 16px;align-items:center;padding:14px;border-radius:14px;background:var(--panel-2);border:1px solid var(--line)}
+.trk b{font-size:15px}
+.trk .sub{grid-column:1/-1;font-size:12.5px;color:var(--muted)}
+.trk .heard{font-size:12.5px;color:var(--faint);display:flex;align-items:center;gap:4px;justify-content:flex-end}
+.trk.ok .heard{color:var(--accent-text)}
+.trk .heard .ic{width:14px;height:14px}
+.meter{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--accent);transition:width .08s linear}
+@media (max-width:700px){.trk{grid-template-columns:1fr 80px}.trk .meter{grid-column:1/-1;grid-row:2}}
 .setup-foot{display:flex;align-items:center;gap:8px;margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
 .setup-foot .link-btn{color:var(--muted);font-weight:500}
 .setup-foot .link-btn:hover{color:var(--text)}

@@ -1069,8 +1069,10 @@ function renderPredictions() {
 
 // ---------- settings ----------
 let setInfo = null, setDirty = false, setBusy = false;
+let recInfo = null;  // Cliptrove's own recorder (GET /api/recording)
 async function loadSettings() {
   try { setInfo = await getJSON('/api/settings'); } catch (e) { toast(e.message, true); return; }
+  try { recInfo = await getJSON('/api/recording'); } catch (e) { recInfo = null; }
   if (state.view === 'settings') renderSettings(true);
 }
 const toggle = (id, on, disabled, label) => `<label class="switch" title="${esc(label)}"><input type="checkbox" id="${id}"${on ? ' checked' : ''}${disabled ? ' disabled' : ''} aria-label="${esc(label)}"><i></i></label>`;
@@ -1107,6 +1109,7 @@ function renderSettings(fetched) {
     + `<div class="srow"><span class="sic">${ic('save')}</span><div class="stxt"><span class="mono" title="${esc(s.exportDir.path)}">${esc(s.exportDir.path)}</span></div>`
     + `<button class="btn sm" type="button" data-act="export-pick">Change…</button>${s.exportDir.custom ? '<button class="btn sm" type="button" data-act="export-default">Use default</button>' : ''}`
     + `<button class="btn sm" type="button" data-act="open-export">${ic('folder')} Open</button></div></section>`
+    + recSection()
     + `<section class="sblock"><h3>Start with Windows</h3><div class="srow"><span class="sic">${ic('power')}</span><div class="stxt"><b>Run Cliptrove in the background</b>`
     + `<span class="sub">${s.autostart.supported ? `Starts when you sign in, so your clips are always at <span class="mono">http://127.0.0.1:${s.port}</span>. No window, and it does almost nothing while you’re not using it.` : 'Only available on Windows.'}</span></div>`
     + `${toggle('setAuto', s.autostart.enabled, !s.autostart.supported, 'Start with Windows')}</div></section>`
@@ -1117,6 +1120,48 @@ function renderSettings(fetched) {
     + `<span>Version</span><span>Cliptrove ${esc(s.appVersion)}</span><button class="btn sm" type="button" data-act="rescan">${ic('refresh')} Look for new clips</button>`
     + `<span>Running</span><span class="dim">${s.background ? 'In the background' + (s.autostart.enabled ? ', and it starts with Windows' : '') : 'Until a few minutes after you close this tab'}</span><button class="btn sm" type="button" data-act="quit">${ic('power')} Quit Cliptrove</button>`
     + '</div></section>';
+}
+function recSection() {
+  const r = recInfo;
+  if (!r || !r.supported) return '';
+  const c = r.settings, on = c.enabled;
+  const what = `Press <b>${esc(c.hotkey)}</b> to save the last ${c.seconds} seconds`;
+  let sub;
+  if (r.state === 'starting') sub = 'Starting…';
+  else if (r.state === 'error') sub = `<span class="bad">${esc(r.error || 'Recording stopped')}</span>`;
+  else if (on && r.state === 'on') sub = `Recording. ${what}. ` + (!c.split ? 'Sound is on one track.'
+    : r.chatOpen ? 'Discord’s sound goes on the Chat track.' : 'Discord isn’t open, so the Chat track is silent.');
+  else sub = `Cliptrove records your screen and keeps the last ${Math.round(c.keep / 60)} minutes, on your PC only. ${what} as a clip.`;
+  const problems = [r.hotkeyError, r.saveError].filter(Boolean).map(m => `<span class="sub bad">${esc(m)}</span>`).join('');
+  const last = r.lastClip ? `<span class="sub">Last saved: ${esc(r.lastClip.game || 'Desktop')}, ${Math.round(r.lastClip.seconds)}s</span>` : '';
+  const lens = [15, 30, 60, 90, 120].map(n => `<option value="${n}"${n === c.seconds ? ' selected' : ''}>${n} seconds</option>`).join('');
+  return `<section class="sblock"><h3>Recording <span class="dim">(preview)</span></h3>`
+    + `<div class="srow${on ? '' : ' off'}"><span class="sic">${ic('camera')}</span><div class="stxt"><b>Record instant replays</b><span class="sub">${sub}</span>${problems}${last}</div>`
+    + `${toggle('setRec', on, r.state === 'starting', 'Record instant replays')}</div>`
+    + `<div class="srow"><span class="sic">${ic('mic')}</span><div class="stxt"><b>Audio tracks</b><span class="sub">${esc(recAudioSummary(c))}</span></div>`
+    + `<button class="btn sm" type="button" data-act="rec-audio">Change…</button></div>`
+    + `<div class="srow"><span class="sic">${ic('save')}</span><div class="stxt"><b>Clips are saved to</b><span class="mono" title="${esc(r.folder)}">${esc(r.folder)}</span></div>`
+    + `<select class="select" id="setRecLen" aria-label="Clip length">${lens}</select>`
+    + `<button class="btn sm" type="button" data-act="rec-save"${r.state === 'on' ? '' : ' disabled'}>Save a clip now</button></div>`
+    + `<div class="srow"><span class="sic">${ic('check')}</span><div class="stxt"><b>Show a popup when a clip is saved</b><span class="sub">A small card in the top-left corner of your screen for a few seconds. It doesn’t take focus from your game. Games in exclusive fullscreen hide it.</span></div>`
+    + `${toggle('setRecPopup', c.popup, false, 'Show a popup when a clip is saved')}</div></section>`;
+}
+function recAudioSummary(c) {
+  if (!c.audioSetupDone) return 'Not set up yet: you’ll be asked when you turn recording on.';
+  const chat = {discord: 'Discord', teamspeak: 'TeamSpeak', browser: 'your browser', none: ''}[c.chatApp];
+  const parts = ['Game'];
+  if (c.split && chat) parts.push(`Chat (${chat})`);
+  if (c.mic) parts.push('Mic');
+  return (parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : 'Game only') + (parts.length > 1 ? ', each on its own track.' : ': everything on one track.');
+}
+async function setRecording(patch, msg) {
+  if (recInfo) recInfo.state = patch.enabled ? 'starting' : recInfo.state;
+  if (state.view === 'settings') renderSettings(true);
+  try {
+    recInfo = await post('/api/recording', patch);
+    toast(recInfo.state === 'error' ? recInfo.error : msg);
+  } catch (err) { toast(err.message, true); try { recInfo = await getJSON('/api/recording'); } catch (e) {} }
+  if (state.view === 'settings') renderSettings(true);
 }
 const setFolders = () => setInfo.folders.map(f => ({path: f.path, recorder: f.recorder, enabled: f.enabled}));
 async function saveSettings(patch, msg) {
@@ -1153,6 +1198,10 @@ $('setBody').addEventListener('change', async e => {
     } catch (err) { t.checked = !t.checked; toast(err.message, true); }
     return;
   }
+  if (t.id === 'setRec' && t.checked && !recInfo.settings.audioSetupDone) { t.checked = false; return openAudioSetup(true); }
+  if (t.id === 'setRec') return setRecording({enabled: t.checked}, t.checked ? `Recording. Press ${recInfo.settings.hotkey} to save a clip` : 'Recording is off');
+  if (t.id === 'setRecPopup') return setRecording({popup: t.checked}, t.checked ? 'You’ll see a popup when a clip is saved' : 'No popup when a clip is saved');
+  if (t.id === 'setRecLen') return setRecording({seconds: +t.value}, `Clips will be ${t.value} seconds long`);
   if (t.dataset.act === 'recorder') {
     const folders = setFolders();
     folders[+t.closest('[data-i]').dataset.i].recorder = t.value;
@@ -1163,7 +1212,14 @@ $('setBody').addEventListener('click', async e => {
   const b = e.target.closest('button[data-act]');
   if (!b) return;
   const act = b.dataset.act;
-  if (act === 'remove') {
+  if (act === 'rec-audio') {
+    openAudioSetup(false);
+  } else if (act === 'rec-save') {
+    b.disabled = true;
+    try { recInfo = await post('/api/recording/save', {}); toast('Clip saved'); }
+    catch (err) { toast(err.message, true); }
+    if (state.view === 'settings') renderSettings(true);
+  } else if (act === 'remove') {
     const folders = setFolders();
     folders.splice(+b.closest('[data-i]').dataset.i, 1);
     saveSettings({folders}, 'Folder removed (its files weren’t touched)');
@@ -1201,6 +1257,139 @@ $('setBody').addEventListener('submit', e => {
   e.preventDefault();
   const p = $('setAddPath').value.trim().replace(/^"|"$/g, '');
   if (p) addFolder(p);
+});
+
+// ---------- audio setup (for Cliptrove's own recorder) ----------
+// Asked the first time recording is turned on: split the sound into Game, Chat and Mic tracks or not, which chat
+// app and which mic, then live meters to check each track hears what it should. Nothing on the PC is changed.
+const as = {step: 0, info: null, split: true, chatApp: 'discord', mic: true, micDevice: '', enableAfter: false, heard: {}, timer: 0, busy: false};
+const asSteps = () => ['split', ...(as.split ? ['chat'] : []), 'mic', 'check'];
+const asChatName = id => ((as.info && as.info.chatApps.find(a => a.id === id)) || {name: 'your chat app'}).name;
+const asTracks = () => ['Game', ...(as.split && as.chatApp !== 'none' ? ['Chat'] : []), ...(as.mic ? ['Mic'] : [])];
+async function openAudioSetup(enableAfter) {
+  Object.assign(as, {step: 0, enableAfter: !!enableAfter, heard: {}, busy: false});
+  $('audioSetup').hidden = false;
+  document.body.classList.add('noscroll');
+  $('asBody').innerHTML = '<p class="setup-lead">Looking for your chat apps and microphones…</p>';
+  $('asNext').disabled = true;
+  try { as.info = await getJSON('/api/recording/audio'); }
+  catch (e) { $('asBody').innerHTML = `<p class="setup-err">${esc(e.message)}</p>`; return; }
+  const c = as.info.settings, apps = as.info.chatApps;
+  as.split = c.split; as.mic = c.mic; as.micDevice = c.micDevice; as.chatApp = c.chatApp;
+  if (!c.audioSetupDone) {  // first time: suggest the chat app that's open, else one that's installed
+    const pick = apps.find(a => a.running && a.id !== 'browser') || apps.find(a => a.installed && a.id !== 'browser');
+    as.chatApp = pick ? pick.id : 'discord';
+  }
+  renderAudioSetup();
+  $('asCard').focus({preventScroll: true});
+}
+function closeAudioSetup() {
+  stopMeters();
+  $('audioSetup').hidden = true;
+  document.body.classList.remove('noscroll');
+}
+function stopMeters() {
+  if (!as.timer) return;
+  clearInterval(as.timer);
+  as.timer = 0;
+  post('/api/recording/check/stop', {}).catch(() => {});
+}
+async function startMeters() {
+  stopMeters();
+  as.heard = {};
+  try { await post('/api/recording/check', {split: as.split, chatApp: as.chatApp, mic: as.mic, micDevice: as.micDevice}); }
+  catch (e) { toast(e.message, true); return; }
+  as.timer = setInterval(async () => {
+    let r;
+    try { r = await getJSON('/api/recording/levels'); } catch (e) { return; }
+    if (!r.levels || asSteps()[as.step] !== 'check') return;
+    for (const [name, db] of Object.entries(r.levels)) {
+      const row = $('asBody').querySelector(`.trk[data-t="${name}"]`);
+      if (!row) continue;
+      row.querySelector('.meter i').style.width = Math.max(0, Math.min(100, (db + 60) / 60 * 100)) + '%';
+      if (db > -50 && !as.heard[name]) {
+        as.heard[name] = true;
+        row.classList.add('ok');
+        row.querySelector('.heard').innerHTML = `${ic('check')} Heard it`;
+      }
+      const err = r.errors && r.errors[name];
+      row.querySelector('.err').textContent = err ? `Can’t record this track: ${err}` : '';
+    }
+  }, 120);
+}
+function asChoice(attr, value, on, title, sub, note, ok) {
+  return `<button type="button" class="app${on ? ' on' : ''}" data-${attr}="${esc(value)}" aria-pressed="${on}">`
+    + `<span class="app-check">${ic('check')}</span><b>${esc(title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}`
+    + (note ? `<em class="${ok ? 'ok' : ''}">${esc(note)}</em>` : '') + '</button>';
+}
+function renderAudioSetup() {
+  const steps = asSteps(), step = steps[as.step], body = $('asBody');
+  $('asDots').innerHTML = steps.map((s, i) => `<i class="${i <= as.step ? 'on' : ''}"></i>`).join('');
+  $('asBack').hidden = as.step === 0;
+  $('asNext').disabled = false;
+  $('asNext').textContent = step === 'check' ? (as.enableAfter ? 'Start recording' : 'Done') : 'Next';
+  if (step !== 'check') stopMeters();
+  if (step === 'split') {
+    body.innerHTML = '<h2 id="asTitle">Split your audio?</h2>'
+      + '<p class="setup-lead">Cliptrove can save your game, your friends and your mic as separate tracks, so later you can turn your friends or your mic down without touching the game. Nothing on your PC changes: no virtual devices, and Discord and Windows keep their sound settings.</p><div class="apps">'
+      + asChoice('split', '1', as.split, 'Yes, split it', 'Game, Chat and Mic on their own tracks', 'Recommended', true)
+      + asChoice('split', '0', !as.split, 'No, keep them together', 'Game and chat sound on one track')
+      + '</div>';
+  } else if (step === 'chat') {
+    const apps = [...as.info.chatApps, {id: 'none', name: 'None', running: false, installed: true}];
+    body.innerHTML = '<h2 id="asTitle">Which app do you chat in?</h2>'
+      + '<p class="setup-lead">Its sound goes on the Chat track, and everything else on the Game track.</p><div class="apps">'
+      + apps.map(a => asChoice('chat', a.id, as.chatApp === a.id, a.name,
+        a.id === 'browser' ? 'The whole browser’s sound, every tab' : a.id === 'none' ? 'No Chat track' : '',
+        a.id === 'none' ? '' : a.running ? 'Open now' : a.installed ? (a.id === 'browser' ? '' : 'Installed') : 'Not found on this PC', a.running)).join('')
+      + '</div>';
+  } else if (step === 'mic') {
+    const mics = as.info.mics;
+    const isOn = m => as.mic && (as.micDevice ? as.micDevice === m.id : m.default);
+    body.innerHTML = '<h2 id="asTitle">Which microphone?</h2>'
+      + '<p class="setup-lead">Your voice goes on its own Mic track. It’s only recorded while recording is on, and only kept in clips you save.</p><div class="apps">'
+      + mics.map(m => asChoice('mic', m.id, isOn(m), m.name.replace(/ \((.+)\)$/, ''), (m.name.match(/ \((.+)\)$/) || [])[1] || '', m.default ? 'The mic Windows uses for calls' : '', m.default)).join('')
+      + asChoice('mic', '', !as.mic, 'Don’t record my mic', 'No Mic track')
+      + '</div>' + (mics.length ? '' : '<p class="setup-err">No microphone found. Plug one in, or carry on without one.</p>');
+  } else {
+    const chatOpen = (as.info.chatApps.find(a => a.id === as.chatApp) || {}).running;
+    const hints = {
+      Game: as.split ? 'Play a sound or a video, anything but your chat app.' : 'Play a sound or a video, or talk in your chat app.',
+      Chat: chatOpen ? `Have someone talk in ${asChatName(as.chatApp)}, or play a sound there.` : `${asChatName(as.chatApp)} isn’t open. Open it to check this track; until then it stays silent.`,
+      Mic: 'Say something.',
+    };
+    body.innerHTML = '<h2 id="asTitle">Check your tracks</h2>'
+      + '<p class="setup-lead">Each bar should move when its sound plays. You can skip this and change everything later in Settings.</p><div class="tracks-check">'
+      + asTracks().map(t => `<div class="trk${as.heard[t] ? ' ok' : ''}" data-t="${t}"><b>${t}</b><div class="meter"><i></i></div>`
+        + `<span class="heard">${as.heard[t] ? `${ic('check')} Heard it` : 'Waiting…'}</span><span class="sub">${esc(hints[t])}</span><span class="sub bad err"></span></div>`).join('')
+      + '</div>';
+    if (!as.timer) startMeters();
+  }
+}
+$('asBody').addEventListener('click', e => {
+  const b = e.target.closest('button.app');
+  if (!b) return;
+  if (b.dataset.split !== undefined) as.split = b.dataset.split === '1';
+  else if (b.dataset.chat !== undefined) as.chatApp = b.dataset.chat;
+  else if (b.dataset.mic !== undefined) {
+    const m = as.info.mics.find(x => x.id === b.dataset.mic);
+    as.mic = !!m;
+    as.micDevice = m && !m.default ? m.id : '';  // the call mic: follow Windows if it changes
+  }
+  renderAudioSetup();
+});
+$('asBack').addEventListener('click', () => { if (as.step > 0) { as.step--; renderAudioSetup(); } });
+$('asCancel').addEventListener('click', closeAudioSetup);
+$('audioSetup').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeAudioSetup(); } });
+$('asNext').addEventListener('click', async () => {
+  if (as.step < asSteps().length - 1) { as.step++; renderAudioSetup(); return; }
+  if (as.busy) return;
+  as.busy = true;
+  const patch = {split: as.split, chatApp: as.split ? as.chatApp : as.info.settings.chatApp, mic: as.mic, micDevice: as.micDevice, audioSetupDone: true};
+  if (as.enableAfter) patch.enabled = true;
+  closeAudioSetup();
+  await setRecording(patch, as.enableAfter ? `Recording. Press ${recInfo ? recInfo.settings.hotkey : 'Alt+F10'} to save a clip` : 'Audio tracks saved');
+  as.busy = false;
 });
 
 // ---------- first-start setup ----------
