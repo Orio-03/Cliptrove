@@ -7,9 +7,9 @@ import re
 import threading
 import time
 
-from . import analytics, covers, paths, settings
+from . import analytics, covers, paths, settings, util
 from .sources import folder, gg
-from .util import clip_id, iso_time, load_json, norm, now_iso, path_key, safe_name, save_json
+from .util import clip_id, iso_time, load_json, norm, now_iso, path_key, retry_io, safe_name, save_json
 
 INDEX_VERSION = 1
 STEM = re.compile(r"(.+?__\d{4}-\d{2}-\d{2}__\d{2}-\d{2}-\d{2})")  # "Game__date__time" at the start of a GG clip's name
@@ -127,6 +127,7 @@ class Library:
                 self.gg_info.update(clips=0, error=None)
             self.gg_info["installed"] = gg.installed()
             self._scan_folders(clips)
+            self._drop_deleted(clips)
             self._apply(clips)
             self.covers = covers.resolve(clips)
             self.own_covers = covers.custom_covers()
@@ -141,6 +142,33 @@ class Library:
             while self.queue and time.time() < end:
                 time.sleep(0.1)
         return changes
+
+    def _drop_deleted(self, clips):
+        """Leave out clips you deleted here: GG keeps listing a clip after its file is gone. One whose file is
+        back (restored from the Recycle Bin) shows again."""
+        deleted = self.state.setdefault("deleted", {})
+        for key in list(deleted):
+            c = clips.get(key)
+            if c is None or os.path.exists(c["file"]):
+                del deleted[key]  # its source forgot it too, or it's back
+            else:
+                del clips[key]
+
+    def delete(self, cid):
+        """Move a clip's file (or a saved copy's) to the Recycle Bin and stop showing it."""
+        path = self.file_of(cid)
+        retry_io(lambda: util.recycle(path))  # the browser or ffmpeg may still have it open for a moment
+        with self.lock:
+            if cid.startswith("x"):
+                self.edits.pop(cid, None)
+                return {"ok": True}
+            key = self.ids.pop(cid, None)
+            if key in self.clips:
+                self.clips = {k: c for k, c in self.clips.items() if k != key}
+                self.state.setdefault("deleted", {})[key] = path
+                self.version += 1
+                self._save_state()
+        return {"ok": True, "version": self.version}
 
     def _scan_folders(self, clips):
         taken = {path_key(c["file"]) for c in clips.values()}
