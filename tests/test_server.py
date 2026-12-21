@@ -11,6 +11,8 @@ import urllib.request
 import support
 from support import Running, fake_clip, folder_settings
 
+from cliptrove import wasapi
+
 
 def clip_library(tmp):
     """Two games in folders, plus a clip with no game in its name."""
@@ -339,6 +341,7 @@ class RecordingSettings(unittest.TestCase):
     def fake_recorder(self, **cfg):
         rec = mock.Mock(state="on", method="amd", last_error=None, last_clip=None)
         rec.cfg = dict(self.app.library.cfg["recording"], **cfg)
+        rec.update.side_effect = lambda new: setattr(rec, "cfg", new)
         self.app.recorder = rec
         return rec
 
@@ -354,11 +357,11 @@ class RecordingSettings(unittest.TestCase):
         self.app.library.update_recording({"enabled": True, "method": "amd"})
         rec = self.fake_recorder()
         self.app.hotkey = mock.Mock(text=rec.cfg["hotkey"])
-        for change in ({"seconds": 60}, {"popup": False}):
+        for change in ({"seconds": 60}, {"popup": False}, {"gameSkip": ["brave.exe"]}):
             self.app.library.update_recording(change)
             self.app.apply_recording()
         rec.stop.assert_not_called()  # the replay kept so far isn't thrown away
-        self.assertEqual((rec.cfg["seconds"], rec.cfg["popup"]), (60, False))
+        self.assertEqual((rec.cfg["seconds"], rec.cfg["popup"], rec.cfg["gameSkip"]), (60, False, ["brave.exe"]))
         self.app.library.update_recording({"fps": 30})  # this one needs a fresh start
         self.app.apply_recording()
         rec.stop.assert_called_once()
@@ -378,6 +381,16 @@ class RecordingSettings(unittest.TestCase):
             rec.cfg["popup"] = False
             self.app.clip_saved(os.path.join(folder, "Neon Drift", "clip2.mp4"))
             show.assert_called_once()  # turned off: no second popup
+
+    def test_programs_to_leave_out(self):
+        self.app.library.update_recording({"gameSkip": ["spotify.exe"], "chatApp": "discord"})
+        playing = {"brave.exe": True, "discord.exe": True, "vlc.exe": False}
+        with mock.patch.object(wasapi, "supported", return_value=True), \
+                mock.patch.object(wasapi, "sound_programs", return_value=playing):
+            progs = self.app.programs()
+        # the chat app isn't offered (it has its own track); ones already left out are, even when not playing
+        self.assertEqual([(p["name"], p["exe"], p["playing"]) for p in progs],
+                         [("Brave", "brave.exe", True), ("Spotify", "spotify.exe", False), ("VLC", "vlc.exe", False)])
 
     def test_a_popup_when_saving_fails(self):
         rec = self.fake_recorder()

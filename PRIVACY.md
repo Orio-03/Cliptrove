@@ -11,12 +11,16 @@
 - **The clip folders you add in Settings.** It reads each video's name, date, length and audio tracks, and makes small thumbnails.
 - **SteelSeries GG's clip library**, if GG is installed. It makes a temporary copy of GG's database and reads that copy, so GG's own files are never opened for writing.
 
+- **If you turn on recording** (off unless you do): your screen and sound, kept for the last few minutes only, in pieces in the `cache\replay` folder. Older pieces are deleted as new ones are made, and the folder is emptied when recording stops. It also reads the title of the window in front, to name clips after the game, and which programs have sound open, to build the Game track. None of it leaves your PC.
+
 ## What it changes on your PC
 
 - **Your clips are never moved, renamed or edited.**
 - When you save an edited copy, Cliptrove writes a **new** video into your "Edited Clips" folder (you choose which folder in Settings).
 - "Save changes" on an edited copy overwrites that copy only. It never touches the original clip.
 - "Start with Windows" adds or removes a shortcut in your Windows Startup folder.
+- Clips you record with Cliptrove are saved to `Videos\Cliptrove` (or the folder you choose).
+- **Delete** in the player moves a clip's file to the Recycle Bin, where you can restore it.
 
 ## What it stores, and where
 
@@ -29,7 +33,7 @@ Everything Cliptrove keeps is in one folder: `%LOCALAPPDATA%\Cliptrove` on Windo
 | `index.json` | Length and audio tracks of each clip, so they're only read once |
 | `covers.json` | Which cover art was found for each game |
 | `covers\` | Cover pictures you added yourself |
-| `cache\` | Thumbnails, extracted audio tracks and playable copies of .mkv clips |
+| `cache\` | Thumbnails, extracted audio tracks and playable copies of .mkv clips, and the last few minutes of recording while it's on |
 | `cliptrove.log` | What Cliptrove did while running in the background (it contains file paths) |
 
 ## What goes over the internet

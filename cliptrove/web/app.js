@@ -1140,11 +1140,28 @@ function recSection() {
     + `${toggle('setRec', on, r.state === 'starting', 'Record instant replays')}</div>`
     + `<div class="srow"><span class="sic">${ic('mic')}</span><div class="stxt"><b>Audio tracks</b><span class="sub">${esc(recAudioSummary(c))}</span></div>`
     + `<button class="btn sm" type="button" data-act="rec-audio">Change…</button></div>`
+    + recSkipRows(c)
     + `<div class="srow"><span class="sic">${ic('save')}</span><div class="stxt"><b>Clips are saved to</b><span class="mono" title="${esc(r.folder)}">${esc(r.folder)}</span></div>`
     + `<select class="select" id="setRecLen" aria-label="Clip length">${lens}</select>`
     + `<button class="btn sm" type="button" data-act="rec-save"${r.state === 'on' ? '' : ' disabled'}>Save a clip now</button></div>`
     + `<div class="srow"><span class="sic">${ic('check')}</span><div class="stxt"><b>Show a popup when a clip is saved</b><span class="sub">A small card in the top-left corner of your screen for a few seconds. It doesn’t take focus from your game. Games in exclusive fullscreen hide it.</span></div>`
     + `${toggle('setRecPopup', c.popup, false, 'Show a popup when a clip is saved')}</div></section>`;
+}
+// Programs left out of the Game track (your browser, music...). The list to pick from is the programs with sound
+// open right now, fetched when you press Choose.
+let recSkip = null;
+function recSkipRows(c) {
+  const nameOf = e => ((recSkip || []).find(p => p.exe === e) || {}).name || e.replace(/\.exe$/i, '');
+  const left = c.gameSkip.map(nameOf);
+  let html = `<div class="srow"><span class="sic">${ic('mute')}</span><div class="stxt"><b>Leave out of the Game track</b>`
+    + `<span class="sub">${left.length ? esc(left.join(', ')) : 'Nothing yet: every program with sound goes on Game, except your chat app.'}</span></div>`
+    + `<button class="btn sm" type="button" data-act="rec-skip">${recSkip ? 'Done' : 'Choose…'}</button></div>`;
+  if (!recSkip) return html;
+  html += '<div class="skiplist">';
+  html += recSkip.length ? recSkip.map(p => `<div class="skipitem"><span><b>${esc(p.name)}</b><span class="dim">${esc(p.exe)}${p.playing ? ' · playing now' : ''}</span></span>`
+      + `${toggle('skip:' + p.exe, c.gameSkip.includes(p.exe), false, `Leave ${p.name} out of the Game track`)}</div>`).join('')
+    : '<p class="dim">No programs have sound open right now. Start the one you want to leave out, then press Done and Choose again.</p>';
+  return html + '</div>';
 }
 function recAudioSummary(c) {
   if (!c.audioSetupDone) return 'Not set up yet: you’ll be asked when you turn recording on.';
@@ -1200,6 +1217,12 @@ $('setBody').addEventListener('change', async e => {
   }
   if (t.id === 'setRec' && t.checked && !recInfo.settings.audioSetupDone) { t.checked = false; return openAudioSetup(true); }
   if (t.id === 'setRec') return setRecording({enabled: t.checked}, t.checked ? `Recording. Press ${recInfo.settings.hotkey} to save a clip` : 'Recording is off');
+  if (t.id.startsWith('skip:')) {
+    const exe = t.id.slice(5), now = new Set(recInfo.settings.gameSkip), p = (recSkip || []).find(x => x.exe === exe);
+    if (t.checked) now.add(exe); else now.delete(exe);
+    const name = p ? p.name : exe;
+    return setRecording({gameSkip: [...now]}, t.checked ? `${name} is left out of the Game track` : `${name} is back on the Game track`);
+  }
   if (t.id === 'setRecPopup') return setRecording({popup: t.checked}, t.checked ? 'You’ll see a popup when a clip is saved' : 'No popup when a clip is saved');
   if (t.id === 'setRecLen') return setRecording({seconds: +t.value}, `Clips will be ${t.value} seconds long`);
   if (t.dataset.act === 'recorder') {
@@ -1214,6 +1237,13 @@ $('setBody').addEventListener('click', async e => {
   const act = b.dataset.act;
   if (act === 'rec-audio') {
     openAudioSetup(false);
+  } else if (act === 'rec-skip') {
+    if (recSkip) recSkip = null;
+    else {
+      b.disabled = true;
+      try { recSkip = (await getJSON('/api/recording/audio')).programs || []; } catch (err) { toast(err.message, true); }
+    }
+    renderSettings(true);
   } else if (act === 'rec-save') {
     b.disabled = true;
     try { recInfo = await post('/api/recording/save', {}); toast('Clip saved'); }

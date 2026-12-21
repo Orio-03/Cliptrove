@@ -41,6 +41,7 @@
 - **Trim and save copies.** Save in original quality, or compressed under 18 MB so it fits on Discord. In the normal shape, or in portrait (9:16) for Reels, TikTok and Shorts, with fades if you like. Copy the saved file and paste it straight into Discord. Your originals are never changed.
 - **Save stills.** Save the frame on screen as a picture, for thumbnails or memes.
 - **Nicknames, stars and games.** Name your best clips, star them, and put clips under the right game.
+- **Record clips itself (preview).** Turn it on in Settings, and Alt+F10 saves the last 30 seconds, with your game, chat and mic on separate tracks.
 - **Analytics.** See what you played and when, and which games you're likely to play next week.
 - **Private by design.** No account, no uploads, no tracking. [Privacy](PRIVACY.md) has the details.
 
@@ -161,6 +162,18 @@ Click any clip to open the player.
 | Esc | Close the player |
 
 </details>
+
+### Record clips (preview)
+
+Cliptrove can record instant replays itself, so you don't need another recorder. It's off until you turn it on, and it's still a preview: it's been tested on AMD graphics cards, on Windows 10 and 11.
+
+1. Open **Settings > Recording** and turn on **Record instant replays**.
+2. A short setup asks which chat app you use (Discord, TeamSpeak or your browser) and which mic, and shows a live meter for each track so you can check them.
+3. Play. Press **Alt+F10** to save the last 30 seconds. A small popup in the top-left corner says when the clip is saved. It doesn't take focus from your game, and you can turn it off.
+
+Clips go to `Videos\Cliptrove`, named after the game you're playing. If you save from your browser or Discord, the clip is still named after the game you were just in.
+
+Each clip has three audio tracks: **Game** (every program playing sound, except your chat app), **Chat** and **Mic**. To keep a program off the Game track, such as your browser or music player, use **Leave out of the Game track** in the same settings. It lists the programs with sound open, and the change applies straight away.
 
 ### Browse a game
 
