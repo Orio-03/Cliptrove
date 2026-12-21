@@ -25,7 +25,6 @@ from .names import clean_game
 from .util import NO_WINDOW, safe_name
 
 PIECE = 2  # seconds per piece
-TRACKS = ("Game", "Chat", "Mic")
 # Ways to record the screen, best first; the first one that works on this PC is used. AMD's own capture keeps
 # frames on the graphics card (about 15% of one CPU core at 3440x1440, 60 fps); NVIDIA's encoder takes Windows'
 # Desktop Duplication frames as they are; anything else copies frames to the CPU first, which costs a lot more.
@@ -42,7 +41,8 @@ VIDEO = [
 ]
 FILTERS = ("vsrc_amf", "ddagrab", "hwdownload")  # checked in the bundled ffmpeg by the Windows smoke test
 DEFAULTS = {"enabled": False, "seconds": 30, "keep": 120, "fps": 60, "rate": 40, "monitor": 0, "hotkey": "Alt+F10",
-            "split": True, "chatApp": "discord", "mic": True, "folder": "", "method": ""}
+            "split": True, "chatApp": "discord", "mic": True, "micDevice": "", "audioSetupDone": False, "folder": "",
+            "method": ""}
 
 
 def normalize(cfg):
@@ -61,7 +61,7 @@ def normalize(cfg):
     num("rate", 5, 150)
     num("monitor", 0, 8)
     out["keep"] = max(out["keep"], out["seconds"])
-    for key in ("enabled", "split", "mic"):
+    for key in ("enabled", "split", "mic", "audioSetupDone"):
         if isinstance(cfg.get(key), bool):
             out[key] = cfg[key]
     if cfg.get("chatApp") in list(wasapi.CHAT_APPS) + ["none"]:
@@ -72,6 +72,8 @@ def normalize(cfg):
             out["hotkey"] = hotkey.label(cfg["hotkey"])
         except ValueError:
             pass
+    if isinstance(cfg.get("micDevice"), str) and len(cfg["micDevice"]) < 400:
+        out["micDevice"] = cfg["micDevice"]  # empty: the mic Windows uses for calls
     if cfg.get("method") in [v[0] for v in VIDEO]:
         out["method"] = cfg["method"]  # the way of recording the screen that worked last time: not tried again
     if isinstance(cfg.get("folder"), str) and cfg["folder"].strip():
@@ -137,6 +139,106 @@ def keyframe_before(done, t):
         if start <= t < end:
             return start + int(t - start)
     return done[0][1] if done and t < done[0][1] else t
+
+
+def find_chat(cfg):
+    """The chat app's process, when splitting sound and it's open."""
+    names = wasapi.CHAT_APPS.get(cfg["chatApp"])
+    return wasapi.app_pid(names) if names and cfg["split"] else None
+
+
+class Sound:
+    """The sound tracks the settings ask for (Game, and Chat and Mic when picked), on one clock, each with a level
+    meter, following the chat app as it opens and closes. make_sink(name) gives where a track's sound goes."""
+
+    def __init__(self, cfg, make_sink=None):
+        self.cfg = cfg
+        self.start_hns = wasapi.now_hns()
+        self.chat_pid = find_chat(cfg)
+        srcs = self._sources()
+        self.names = list(srcs)
+        self.levels = {n: wasapi.Level() for n in self.names}
+        self.tracks = {}
+        for n in self.names:
+            sink = make_sink(n) if make_sink else None
+
+            def write(data, level=self.levels[n], sink=sink):
+                level.add(data)
+                if sink:
+                    sink(data)
+
+            self.tracks[n] = wasapi.Track(n, srcs[n], wasapi.Timeline(self.start_hns, write))
+
+    def _sources(self):
+        cfg = self.cfg
+        split = cfg["split"] and cfg["chatApp"] != "none"  # no chat app picked: no Chat track
+        return wasapi.sources(self.chat_pid, cfg["mic"], cfg["micDevice"], split)
+
+    def start(self):
+        for t in self.tracks.values():
+            t.start()
+
+    def follow_chat(self):
+        pid = find_chat(self.cfg)
+        if pid != self.chat_pid:
+            self.chat_pid = pid
+            srcs = self._sources()
+            for n in ("Game", "Chat"):
+                if n in self.tracks:
+                    self.tracks[n].retarget(srcs[n])
+
+    def read_levels(self):
+        return {n: lv.read() for n, lv in self.levels.items()}
+
+    def errors(self):
+        return {n: t.error for n, t in self.tracks.items()}
+
+    def stop(self):
+        for t in self.tracks.values():
+            t.stop()
+
+
+class AudioCheck:
+    """The audio setup's level meters: the tracks recorded only to see how loud they are (nothing is kept).
+    It stops by itself when the page stops asking for levels."""
+    IDLE = 15  # seconds
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sound = None
+        self.last_read = 0
+
+    def start(self, cfg):
+        with self.lock:
+            if self.sound:
+                self.sound.stop()
+            self.sound = Sound(normalize(cfg))
+            self.sound.start()
+            self.last_read = time.monotonic()
+            sound = self.sound
+        threading.Thread(target=self._watch, args=(sound,), name="audio-check", daemon=True).start()
+
+    def _watch(self, sound):
+        while self.sound is sound:
+            if time.monotonic() - self.last_read > self.IDLE:
+                self.stop(sound)
+                return
+            sound.follow_chat()
+            time.sleep(1)
+
+    def levels(self):
+        with self.lock:
+            if not self.sound:
+                return None
+            self.last_read = time.monotonic()
+            return {"levels": self.sound.read_levels(), "errors": self.sound.errors(),
+                    "chatOpen": bool(self.sound.chat_pid)}
+
+    def stop(self, sound=None):
+        with self.lock:
+            if self.sound and (sound is None or sound is self.sound):
+                self.sound.stop()
+                self.sound = None
 
 
 class Feed(threading.Thread):
@@ -234,12 +336,11 @@ class Recorder:
         self.state, self.error, self.method = "off", None, None
         self.last_clip = self.last_error = None
         self.proc = None
-        self.tracks, self.feeds = {}, {}
+        self.sound, self.feeds = None, {}
         self.pieces = None
         self.audio_start = None
         self._stop = threading.Event()
         self._saving = threading.Lock()
-        self._chat_pid = None
 
     # ----- the screen -----
 
@@ -296,21 +397,21 @@ class Recorder:
         self.pieces = Pieces(work)
         self._stop.clear()
 
-        # The sound first: all three tracks share one clock, starting now
-        self.audio_start = wasapi.now_hns()
-        self._chat_pid = self._find_chat(cfg)
-        srcs = wasapi.sources(self._chat_pid, cfg["mic"]) if cfg["split"] else \
-            {"Game": ("app", os.getpid(), wasapi.EXCLUDE), "Chat": ("silence",),
-             "Mic": ("mic",) if cfg["mic"] else ("silence",)}
+        # The sound first: all its tracks share one clock, starting now
+        def feed(name):
+            f = self.feeds[name] = Feed(name)
+            f.start()
+            return f.write
+
+        self.sound = Sound(cfg, feed)
+        self.audio_start = self.sound.start_hns
+        self.sound.start()
         args = [self.ffmpeg, "-hide_banner", "-v", "warning", "-nostats"]
-        for name in TRACKS:
-            feed = self.feeds[name] = Feed(name)
-            feed.start()
-            track = self.tracks[name] = wasapi.Track(name, srcs[name], wasapi.Timeline(self.audio_start, feed.write))
-            track.start()
+        for name in self.sound.names:
             args += ["-f", "s16le", "-ar", str(wasapi.RATE), "-ac", str(wasapi.CHANNELS), "-thread_queue_size",
-                     "4096", "-i", f"tcp://127.0.0.1:{feed.port}"]
-        args += ["-filter_complex", graph + "[v]", "-map", "[v]"] + [x for i in range(3) for x in ("-map", f"{i}:a")]
+                     "4096", "-i", f"tcp://127.0.0.1:{self.feeds[name].port}"]
+        args += ["-filter_complex", graph + "[v]", "-map", "[v]"]
+        args += [x for i in range(len(self.sound.names)) for x in ("-map", f"{i}:a")]
         args += enc + ["-c:a", "aac", "-b:a", "160k",
                        "-f", "segment", "-segment_time", str(PIECE), "-segment_format", "mpegts",
                        "-segment_list", self.pieces.list_file, "-segment_list_type", "csv",
@@ -330,10 +431,6 @@ class Recorder:
             self.state = "on"
         print(f"Recording ({self.method}, {cfg['fps']} fps), {cfg['hotkey']} saves the last {cfg['seconds']}s")
 
-    def _find_chat(self, cfg):
-        names = wasapi.CHAT_APPS.get(cfg["chatApp"])
-        return wasapi.app_pid(names) if names and cfg["split"] else None
-
     def _watch(self):
         """Keeps the list of pieces up to date, deletes old ones, and follows the chat app opening and closing."""
         last_chat_check, proc = 0, self.proc
@@ -348,12 +445,7 @@ class Recorder:
                 self.pieces.prune(self.cfg["keep"])
             if self.cfg["split"] and time.monotonic() - last_chat_check > 3:
                 last_chat_check = time.monotonic()
-                pid = self._find_chat(self.cfg)
-                if pid != self._chat_pid:
-                    self._chat_pid = pid
-                    srcs = wasapi.sources(pid, self.cfg["mic"])
-                    for name in ("Game", "Chat"):
-                        self.tracks[name].retarget(srcs[name])
+                self.sound.follow_chat()
             time.sleep(0.02)
 
     def _ffmpeg_log(self):
@@ -381,14 +473,20 @@ class Recorder:
                 self.proc.wait(5)
             except (OSError, subprocess.TimeoutExpired):
                 self.proc.kill()
-        for t in self.tracks.values():
-            t.stop()
+        if self.sound:
+            self.sound.stop()
         for f in self.feeds.values():
             f.close()
-        self.tracks, self.feeds, self.proc = {}, {}, None
+        self.sound, self.feeds, self.proc = None, {}, None
         shutil.rmtree(os.path.join(paths.CACHE, "replay"), ignore_errors=True)
 
     # ----- saving a clip -----
+
+    def levels(self):
+        """How loud each track has been since the last call, while recording (None when off)."""
+        sound = self.sound
+        return {"levels": sound.read_levels(), "errors": sound.errors(), "chatOpen": bool(sound.chat_pid)} \
+            if sound and self.state == "on" else None
 
     def offset(self):
         """How far (seconds) the sound's clock started before the video's."""
@@ -442,7 +540,7 @@ class Recorder:
                 "-ss", f"{max(0, skip - 0.01):.3f}", "-f", "concat", "-safe", "0", "-i", listing,  # just before the keyframe
                 "-ss", f"{skip + lead:.3f}", "-f", "concat", "-safe", "0", "-i", listing,
                 "-map", "0:v:0", "-map", "1:a", "-t", f"{length:.3f}", "-c", "copy"]
-        for i, name in enumerate(TRACKS):
+        for i, name in enumerate(self.sound.names):
             args += [f"-metadata:s:a:{i}", f"title={name}"]
         args += ["-movflags", "+faststart", tmp]
         try:
@@ -460,8 +558,9 @@ class Recorder:
 
     def status(self):
         with self.lock:
-            tracks = {n: t.error for n, t in self.tracks.items()}
+            sound = self.sound
+            tracks = sound.errors() if sound else {}
             return {"supported": supported(), "state": self.state, "error": self.error, "method": self.method,
-                    "chatOpen": bool(self._chat_pid), "trackErrors": tracks, "lastClip": self.last_clip,
+                    "chatOpen": bool(sound and sound.chat_pid), "trackErrors": tracks, "lastClip": self.last_clip,
                     "buffered": round(self.pieces.done[-1][2] - self.pieces.done[0][1]) if self.pieces and
                     self.pieces.done else 0}

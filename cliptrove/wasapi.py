@@ -7,7 +7,9 @@ Nothing on the PC is changed: no virtual devices, and Discord and Windows keep t
 
 Every track is 48 kHz, 16-bit stereo, on one shared clock: a track that's quiet (nothing playing) is filled with
 silence, so the three stay in step with each other and with the video."""
+import array
 import ctypes
+import math
 import os
 import sys
 import threading
@@ -20,8 +22,19 @@ FRAME = CHANNELS * 2  # bytes per sample frame (16-bit stereo)
 HNS = 10_000_000  # WASAPI's clock ticks (100 ns) per second
 
 INCLUDE, EXCLUDE = 0, 1  # process loopback: only that app (and its child processes), or everything but it
-CHAT_APPS = {"discord": ("Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"), "teamspeak": ("ts3client_win64.exe",
-             "TeamSpeak.exe"), "skype": ("Skype.exe",)}
+# Chat apps whose sound can go on the Chat track: their programs, and where they're installed
+CHAT_APPS = {
+    "discord": ("Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"),
+    "teamspeak": ("TeamSpeak.exe", "ts3client_win64.exe"),
+    # Discord in a browser: the browser's sound, every tab of it, as the browser can't be split by tab
+    "browser": ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"),
+}
+CHAT_LABELS = {"discord": "Discord", "teamspeak": "TeamSpeak", "browser": "Discord in your browser"}
+_CHAT_FOLDERS = {
+    "discord": [("LOCALAPPDATA", "Discord"), ("LOCALAPPDATA", "DiscordPTB"), ("LOCALAPPDATA", "DiscordCanary")],
+    "teamspeak": [("LOCALAPPDATA", "Programs", "TeamSpeak"), ("ProgramFiles", "TeamSpeak"),
+                  ("ProgramFiles", "TeamSpeak 3 Client")],
+}
 
 _PROCESS_LOOPBACK = "VAD\\Process_Loopback"
 _E_NOINTERFACE = -2147467262
@@ -167,14 +180,18 @@ def _loopback_client(mmdevapi, pid, mode):
         _release(op)
 
 
-def _device_client(ole32, flow, role, loopback=False):
-    """An IAudioClient for Windows' default device of that kind: the mic for calls (_CAPTURE, _COMMUNICATIONS),
-    or, with loopback, everything the speakers play (_RENDER, _CONSOLE)."""
+def _device_client(ole32, flow, role, loopback=False, device_id=None):
+    """An IAudioClient for a sound device: the one with that ID, else Windows' default of that kind (the mic for
+    calls: _CAPTURE, _COMMUNICATIONS), or, with loopback, everything the speakers play (_RENDER, _CONSOLE)."""
     enum, dev, client = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
     ole32.CoCreateInstance(ctypes.byref(CLSID_MMDeviceEnumerator), None, 0x17, ctypes.byref(IID_IMMDeviceEnumerator),
                            ctypes.byref(enum))
     try:
-        _method(enum, 4, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(enum, flow, role, ctypes.byref(dev))
+        if device_id:
+            _method(enum, 5, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p))(enum, device_id, ctypes.byref(dev))
+        else:
+            _method(enum, 4, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(
+                enum, flow, role, ctypes.byref(dev))
         _method(dev, 3, ctypes.POINTER(_GUID), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
             dev, ctypes.byref(IID_IAudioClient), 0x17, None, ctypes.byref(client))
         return client, _EVENTCALLBACK | _AUTOCONVERT | _SRC_QUALITY | (_LOOPBACK if loopback else 0)
@@ -321,7 +338,7 @@ class Timeline:
 
 
 class Track(threading.Thread):
-    """Captures one source into a Timeline, until stop(). source: ("app", pid, INCLUDE/EXCLUDE), ("mic",),
+    """Captures one source into a Timeline, until stop(). source: ("app", pid, INCLUDE/EXCLUDE), ("mic", device),
     ("speakers",) for everything the speakers play, or ("silence",) for a track with nothing to record (no chat
     app open, or the mic turned off)."""
 
@@ -372,7 +389,7 @@ class Track(threading.Thread):
         elif kind == "speakers":
             client, flags = _device_client(ole32, _RENDER, _CONSOLE, loopback=True)
         else:
-            client, flags = _device_client(ole32, _CAPTURE, _COMMUNICATIONS)
+            client, flags = _device_client(ole32, _CAPTURE, _COMMUNICATIONS, device_id=self.source[1])
         capture, event = ctypes.c_void_p(), kernel32.CreateEventW(None, 0, 0, None)
         try:
             fmt = _format()
@@ -411,10 +428,43 @@ class Track(threading.Thread):
             kernel32.CloseHandle(event)
 
 
-def sources(chat_pid, mic=True):
-    """What each of the three tracks records, given the chat app's process (None when it isn't open)."""
-    return {
-        "Game": ("app", chat_pid or os.getpid(), EXCLUDE),  # without a chat app: everything (but Cliptrove)
-        "Chat": ("app", chat_pid, INCLUDE) if chat_pid else ("silence",),
-        "Mic": ("mic",) if mic else ("silence",),
-    }
+def sources(chat_pid, mic=True, mic_device=None, split=True):
+    """What each track records, given the chat app's process (None when it isn't open). Without split, Game has
+    everything (chat included) and there's no Chat track; without mic, no Mic track. mic_device: a device ID from
+    devices(), or None for the mic Windows uses for calls."""
+    out = {"Game": ("app", chat_pid if split and chat_pid else os.getpid(), EXCLUDE)}  # everything but chat/Cliptrove
+    if split:
+        out["Chat"] = ("app", chat_pid, INCLUDE) if chat_pid else ("silence",)
+    if mic:
+        out["Mic"] = ("mic", mic_device or None)
+    return out
+
+
+def chat_apps():
+    """The chat apps to choose from: [{id, name, running, installed}]."""
+    out = []
+    for app_id, names in CHAT_APPS.items():
+        running = bool(app_pid(names)) if supported() else False
+        found = app_id == "browser" or any(os.path.isdir(os.path.join(os.environ.get(parts[0], ""), *parts[1:]))
+                                           for parts in _CHAT_FOLDERS.get(app_id, []) if os.environ.get(parts[0]))
+        out.append({"id": app_id, "name": CHAT_LABELS[app_id], "running": running, "installed": found or running})
+    return out
+
+
+class Level:
+    """How loud a track has been since it was last read: a level meter for the audio setup."""
+
+    def __init__(self):
+        self.peak = 0
+
+    def add(self, data):
+        if data:
+            a = array.array("h", data[:len(data) // 2 * 2])
+            top = max(max(a), -min(a))
+            if top > self.peak:
+                self.peak = top
+
+    def read(self):
+        """The loudest moment since the last read, in dB below full scale (-100 for silence)."""
+        peak, self.peak = self.peak, 0
+        return round(20 * math.log10(peak / 32767), 1) if peak else -100.0

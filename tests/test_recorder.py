@@ -22,6 +22,13 @@ class Settings(unittest.TestCase):
         self.assertEqual((cfg["chatApp"], cfg["method"]), ("discord", ""))
         self.assertEqual(recorder.normalize({"seconds": 90, "keep": 60})["keep"], 90)  # keeps at least one clip
 
+    def test_audio_choices(self):
+        cfg = recorder.normalize({"split": False, "chatApp": "browser", "mic": False, "micDevice": "{0.0.1}.{x}",
+                                  "audioSetupDone": True})
+        self.assertEqual((cfg["split"], cfg["chatApp"], cfg["mic"], cfg["micDevice"], cfg["audioSetupDone"]),
+                         (False, "browser", False, "{0.0.1}.{x}", True))
+        self.assertIs(recorder.normalize({})["audioSetupDone"], False)  # the audio setup is shown once
+
     def test_saved_with_the_other_settings(self):
         cfg = settings.normalize({"recording": {"enabled": True, "seconds": 60, "method": "amd"}})
         self.assertEqual((cfg["recording"]["enabled"], cfg["recording"]["seconds"], cfg["recording"]["method"]),
@@ -107,11 +114,21 @@ class ChatApp(unittest.TestCase):
         self.assertIsNone(wasapi.root_process(procs, {"teamspeak.exe"}))
 
     def test_tracks(self):
-        s = wasapi.sources(20)
-        self.assertEqual((s["Game"], s["Chat"], s["Mic"]),
-                         (("app", 20, wasapi.EXCLUDE), ("app", 20, wasapi.INCLUDE), ("mic",)))
-        s = wasapi.sources(None, mic=False)
-        self.assertEqual((s["Game"][2], s["Chat"], s["Mic"]), (wasapi.EXCLUDE, ("silence",), ("silence",)))
+        s = wasapi.sources(20, mic_device="{0.0.1}.{mic}")
+        self.assertEqual(s, {"Game": ("app", 20, wasapi.EXCLUDE), "Chat": ("app", 20, wasapi.INCLUDE),
+                             "Mic": ("mic", "{0.0.1}.{mic}")})
+        s = wasapi.sources(None, mic=False)  # chat app closed: its track stays, silent, so clips keep their layout
+        self.assertEqual((list(s), s["Game"][2], s["Chat"]), (["Game", "Chat"], wasapi.EXCLUDE, ("silence",)))
+        s = wasapi.sources(20, split=False)  # not split: chat stays in Game, and there's no Chat track
+        self.assertEqual((list(s), s["Game"][1] != 20, s["Mic"]), (["Game", "Mic"], True, ("mic", None)))
+
+    def test_level_meter(self):
+        lv = wasapi.Level()
+        self.assertEqual(lv.read(), -100.0)
+        lv.add(b"\x00\x40" * 4)  # 16384: half of full scale
+        lv.add(b"\x00\x10" * 4)
+        self.assertEqual(lv.read(), -6.0)
+        self.assertEqual(lv.read(), -100.0)  # read resets it
 
 
 class Shortcut(unittest.TestCase):

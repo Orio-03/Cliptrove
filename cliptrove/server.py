@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import APP_NAME, __version__, autostart, clipboard, hotkey, paths, recorder
+from . import APP_NAME, __version__, autostart, clipboard, hotkey, paths, recorder, wasapi
 from .library import Library, describe
 from .media import Media
 from .util import open_folder
@@ -52,6 +52,7 @@ class App:
         self.background = False
         self.recorder = recorder.Recorder(self.media.ffmpeg, on_saved=self.clip_saved)
         self.hotkey = None
+        self.audio_check = recorder.AudioCheck()
 
     def seen(self):
         self.last_seen = self.library.last_seen = time.time()
@@ -119,6 +120,26 @@ class App:
         info.update(settings=cfg, folder=cfg["folder"] or recorder.default_folder(),
                     hotkeyError=self.hotkey.error if self.hotkey else None, saveError=self.recorder.last_error)
         return info
+
+    def audio_info(self):
+        """What the audio setup offers: chat apps (and which are open) and mics."""
+        if not wasapi.supported():
+            return {"supported": False, "chatApps": [], "mics": [], "settings": self.library.cfg["recording"]}
+        try:
+            mics = [{"id": i, "name": n, "default": d} for i, n, d in wasapi.devices(1)]
+        except OSError:
+            mics = []
+        return {"supported": True, "chatApps": wasapi.chat_apps(), "mics": mics,
+                "settings": self.library.cfg["recording"]}
+
+    def start_audio_check(self, body):
+        cfg = dict(self.library.cfg["recording"])
+        cfg.update({k: body[k] for k in ("split", "chatApp", "mic", "micDevice") if k in body})
+        self.audio_check.start(cfg)
+        return {"ok": True}
+
+    def audio_levels(self):
+        return self.audio_check.levels() or self.recorder.levels() or {"levels": None}
 
     def set_recording(self, body):
         changes = {k: v for k, v in body.items() if k in recorder.DEFAULTS and k != "method"}
@@ -344,6 +365,10 @@ def make_handler(app):
                     return self.send_json(app.settings_info())
                 if parts[:2] == ["api", "setup"]:
                     return self.send_json(app.setup_info())
+                if parts[:3] == ["api", "recording", "audio"]:
+                    return self.send_json(app.audio_info())
+                if parts[:3] == ["api", "recording", "levels"]:
+                    return self.send_json(app.audio_levels())
                 if parts[:2] == ["api", "recording"]:
                     return self.send_json(app.recording_info())
                 if parts[:2] == ["api", "analytics"]:
@@ -414,6 +439,11 @@ def make_handler(app):
                     return self.send_json({"ok": True})
                 if path == "/api/recording":
                     return self.send_json(app.set_recording(body if isinstance(body, dict) else {}))
+                if path == "/api/recording/check":
+                    return self.send_json(app.start_audio_check(body))
+                if path == "/api/recording/check/stop":
+                    app.audio_check.stop()
+                    return self.send_json({"ok": True})
                 if path == "/api/recording/save":
                     out = app.recorder.save()
                     return self.send_json(dict(app.recording_info(), saved=out))
@@ -554,5 +584,6 @@ def serve(port, background=False, open_browser=True):
         app.library.stop()
         if app.hotkey:
             app.hotkey.stop()
+        app.audio_check.stop()
         app.recorder.stop()
         httpd.server_close()
