@@ -542,7 +542,8 @@ class Recorder:
                 "-ss", f"{skip + lead:.3f}", "-f", "concat", "-safe", "0", "-i", listing,
                 "-map", "0:v:0", "-map", "1:a", "-t", f"{length:.3f}", "-c", "copy"]
         for i, name in enumerate(self.sound.names):
-            args += [f"-metadata:s:a:{i}", f"title={name}"]
+            # ffmpeg 9 keeps an MP4 track's name from its title; older versions only from its handler name
+            args += [f"-metadata:s:a:{i}", f"title={name}", f"-metadata:s:a:{i}", f"handler_name={name}"]
         args += ["-movflags", "+faststart", tmp]
         try:
             r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=120,
