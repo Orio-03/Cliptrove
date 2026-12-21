@@ -57,7 +57,7 @@ class Hotkey(threading.Thread):
         self.ready = threading.Event()
         self._thread_id = None
 
-    def run(self):
+    def run(self):  # needs Windows
         from ctypes import wintypes
         user32, kernel32 = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32")
         self._thread_id = kernel32.GetCurrentThreadId()

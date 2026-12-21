@@ -83,13 +83,13 @@ CLSID_MMDeviceEnumerator = _guid("BCDE0395-E52F-467C-8E3D-C4579291692E")
 IID_IMMDeviceEnumerator = _guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
 
 
-def _method(obj, index, *argtypes):
+def _method(obj, index, *argtypes):  # needs Windows
     """Method `index` of a COM object's vtable, callable as f(obj, *args). Failing HRESULTs raise OSError."""
     vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
     return ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *argtypes)(vtbl[index])
 
 
-def _release(obj):
+def _release(obj):  # needs Windows
     if obj:
         vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
         ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])(obj)
@@ -109,7 +109,7 @@ class _Handler(ctypes.Structure):
     _fields_ = [("vtbl", ctypes.POINTER(_HandlerVtbl))]
 
 
-class _Completion:
+class _Completion:  # needs Windows
     """The IActivateAudioInterfaceCompletionHandler that ActivateAudioInterfaceAsync calls back when it's done.
     It's agile (callable from any thread), which Windows requires."""
 
@@ -133,7 +133,7 @@ class _Completion:
         self.obj = _Handler(ctypes.pointer(self._vtbl))
 
 
-def _api():
+def _api():  # needs Windows
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateEventW.restype = ctypes.c_void_p
     kernel32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
@@ -161,7 +161,7 @@ def _format():
     return f
 
 
-def _loopback_client(mmdevapi, pid, mode):
+def _loopback_client(mmdevapi, pid, mode):  # needs Windows
     """An IAudioClient for one app's sound (INCLUDE) or everything but that app's (EXCLUDE)."""
     params = _LOOPBACK_PARAMS(1, pid, mode)  # AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
     prop = _PROPVARIANT_BLOB(65, 0, 0, 0, ctypes.sizeof(params), ctypes.cast(ctypes.pointer(params), ctypes.c_void_p))
@@ -181,7 +181,7 @@ def _loopback_client(mmdevapi, pid, mode):
         _release(op)
 
 
-def _device_client(ole32, flow, role, loopback=False, device_id=None):
+def _device_client(ole32, flow, role, loopback=False, device_id=None):  # needs Windows
     """An IAudioClient for a sound device: the one with that ID, else Windows' default of that kind (the mic for
     calls: _CAPTURE, _COMMUNICATIONS), or, with loopback, everything the speakers play (_RENDER, _CONSOLE)."""
     enum, dev, client = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
@@ -213,7 +213,7 @@ class _PROPERTYKEY(ctypes.Structure):
 _FRIENDLY_NAME = _PROPERTYKEY(_guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14)
 
 
-def devices(flow=1):
+def devices(flow=1):  # needs Windows
     """Windows' working sound devices of one kind (1: mics, 0: speakers) as [(id, name, is_default)], the default
     being the one Windows uses for calls (mics) or for everything else (speakers)."""
     kernel32, ole32, mmdevapi = _api()
@@ -256,7 +256,7 @@ def devices(flow=1):
     return found
 
 
-def _device_id(dev):
+def _device_id(dev):  # needs Windows
     ptr = ctypes.c_void_p()
     _method(dev, 5, ctypes.POINTER(ctypes.c_void_p))(dev, ctypes.byref(ptr))
     text = ctypes.wstring_at(ptr)
@@ -270,7 +270,7 @@ def app_pid(names, procs=None):
     return root_process(procs if procs is not None else processes(), {n.lower() for n in names})
 
 
-def processes():
+def processes():  # needs Windows
     """Every running process: {pid: (exe name in lower case, parent pid)}."""
     from ctypes import wintypes
 
@@ -316,7 +316,7 @@ NOT_GAME = {"audiodg.exe", "steelseriessonar.exe", "nvidia broadcast.exe", "kris
 MIC_WORDS = ("microphone", "mic ", "cable input", "virtual mic")
 
 
-def sessions():
+def sessions():  # needs Windows
     """Programs with sound open on any playback device: [(pid, device name, playing now)]."""
     kernel32, ole32, mmdevapi = _api()
     try:
@@ -467,7 +467,7 @@ class Track(threading.Thread):
             self.source = source
             self._switch.set()
 
-    def run(self):
+    def run(self):  # needs Windows
         kernel32, ole32, mmdevapi = _api()
         try:
             ole32.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
@@ -487,7 +487,7 @@ class Track(threading.Thread):
             self.timeline.idle(now_hns())
             time.sleep(0.02)
 
-    def _capture(self, kernel32, ole32, mmdevapi):
+    def _capture(self, kernel32, ole32, mmdevapi):  # needs Windows
         kind = self.source[0]
         if kind == "silence":
             while not self._stop.is_set() and not self._switch.is_set():
@@ -627,7 +627,7 @@ class Mixer(threading.Thread):
     def retarget(self, source):
         self.source = source  # the chat app opened or closed: the next look picks it up
 
-    def run(self):
+    def run(self):  # needs Windows
         _, ole32, _ = _api()
         try:
             ole32.CoInitializeEx(None, 0)
@@ -643,7 +643,7 @@ class Mixer(threading.Thread):
         for part in self.parts.values():
             part.track.stop()
 
-    def _look(self):
+    def _look(self):  # needs Windows
         try:
             playing = [(pid, dev) for pid, dev, _ in sessions()]
             # The process list is only needed again when a program shows up that isn't in it (or now and then)
@@ -691,7 +691,7 @@ def sources(chat_pid, mic=True, mic_device=None, split=True):
     return out
 
 
-def chat_apps():
+def chat_apps():  # needs Windows
     """The chat apps to choose from: [{id, name, running, installed}]."""
     out = []
     for app_id, names in CHAT_APPS.items():

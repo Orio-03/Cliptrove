@@ -11,9 +11,12 @@ select = ["E9", "F", "W6", "B006", "B008", "B017", "B023"]
 [tool.coverage.run]
 branch = true
 source = ["cliptrove"]
-omit = ["cliptrove/__main__.py"]
+# overlay.py only draws a window with Windows calls (no logic of its own); it is checked by hand on Windows
+omit = ["cliptrove/__main__.py", "cliptrove/overlay.py"]
 
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-exclude_also = ["if __name__ == .__main__.:"]
+# "needs Windows": calls straight into Windows (sound devices, process lists, hotkeys); checked by hand on Windows.
+# The logic around them (mixing, timing, which programs make up Game) is tested everywhere.
+exclude_also = ["if __name__ == .__main__.:", "# needs Windows"]

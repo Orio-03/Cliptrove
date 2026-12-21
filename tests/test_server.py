@@ -5,6 +5,7 @@ import os
 import time
 import unittest
 import urllib.error
+from unittest import mock
 import urllib.request
 
 import support
@@ -287,3 +288,65 @@ class FirstStartSetup(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordingSettings(unittest.TestCase):
+    """The recorder's settings and what happens around saving a clip (the recording itself is in test_recorder)."""
+
+    def setUp(self):
+        self.cs = Running(clip_library)
+        self.app = self.cs.app
+
+    def tearDown(self):
+        self.cs.close()
+
+    def fake_recorder(self, **cfg):
+        rec = mock.Mock(state="on", method="amd", last_error=None, last_clip=None)
+        rec.cfg = dict(self.app.library.cfg["recording"], **cfg)
+        self.app.recorder = rec
+        return rec
+
+    def test_settings_are_saved(self):
+        status, body = self.cs.post_json("/api/recording", {"seconds": 60, "popup": False, "method": "nope"})
+        self.assertEqual(status, 200)
+        self.assertEqual((body["settings"]["seconds"], body["settings"]["popup"]), (60, False))
+        self.assertEqual(self.app.library.cfg["recording"]["method"], "")  # chosen by Cliptrove, not the page
+        status, body = self.cs.get_json("/api/recording")
+        self.assertEqual((status, body["settings"]["seconds"], body["state"]), (200, 60, "off"))
+
+    def test_some_changes_dont_restart_recording(self):
+        self.app.library.update_recording({"enabled": True, "method": "amd"})
+        rec = self.fake_recorder()
+        self.app.hotkey = mock.Mock(text=rec.cfg["hotkey"])
+        for change in ({"seconds": 60}, {"popup": False}):
+            self.app.library.update_recording(change)
+            self.app.apply_recording()
+        rec.stop.assert_not_called()  # the replay kept so far isn't thrown away
+        self.assertEqual((rec.cfg["seconds"], rec.cfg["popup"]), (60, False))
+        self.app.library.update_recording({"fps": 30})  # this one needs a fresh start
+        self.app.apply_recording()
+        rec.stop.assert_called_once()
+        self.app.library.update_recording({"enabled": False})
+        self.app.apply_recording()
+        self.app.hotkey = None
+
+    def test_a_popup_when_a_clip_is_saved(self):
+        rec = self.fake_recorder()
+        rec.last_clip = {"game": "Neon Drift", "seconds": 29.6}
+        folder = self.cs.tmp.sub("recordings")
+        rec.cfg["folder"] = folder
+        with mock.patch("cliptrove.overlay.show") as show:
+            self.app.clip_saved(os.path.join(folder, "Neon Drift", "clip.mp4"))
+            show.assert_called_once_with("Clip saved", "Neon Drift · 30 seconds")
+            self.assertIn(folder, [f["path"] for f in self.app.library.cfg["sources"]["folders"]])  # now a source
+            rec.cfg["popup"] = False
+            self.app.clip_saved(os.path.join(folder, "Neon Drift", "clip2.mp4"))
+            show.assert_called_once()  # turned off: no second popup
+
+    def test_a_popup_when_saving_fails(self):
+        rec = self.fake_recorder()
+        rec.save.side_effect = RuntimeError("Recording is off")
+        with mock.patch("cliptrove.overlay.show") as show:
+            self.app._save_replay()
+        show.assert_called_once_with("Couldn't save the clip", "Recording is off", ok=False)
+        self.assertEqual(rec.last_error, "Recording is off")

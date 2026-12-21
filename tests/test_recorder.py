@@ -1,8 +1,14 @@
 """The recorder's parts that don't need a screen or sound card. Run with:  python -m unittest discover tests"""
 import array
 import datetime as dt
+import json
+import math
 import os
+import shutil
+import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -218,3 +224,119 @@ class Names(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeTrack(threading.Thread):
+    """Stands in for a Windows sound capture: plays a steady tone onto its track's timeline, 20 ms at a time."""
+    TONES = {"Game": 440, "Chat": 660, "Mic": 880}
+
+    def __init__(self, name, source, timeline):
+        super().__init__(daemon=True)
+        self.name, self.source, self.timeline = name, source, timeline
+        self.error = None
+        self._stop = threading.Event()
+
+    def retarget(self, source):
+        self.source = source
+
+    def stop(self):
+        self._stop.set()
+
+    def run(self):
+        n, freq, t = wasapi.RATE // 50, self.TONES.get(self.name, 300), 0
+        while not self._stop.is_set():
+            at = wasapi.now_hns()
+            samples = array.array("h")
+            for i in range(n):
+                v = int(8000 * math.sin(2 * math.pi * freq * (t + i) / wasapi.RATE))
+                samples.extend((v, v))
+            t += n
+            self.timeline.add(samples.tobytes(), at)
+            self._stop.wait(0.02)
+
+
+def _h264():
+    """An H.264 encoder this ffmpeg has (the recorder's clips are H.264), or None."""
+    if not support.FFMPEG:
+        return None
+    out = subprocess.run([support.FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    return next((e for e in ("libx264", "libopenh264", "h264_mf") if f" {e} " in out), None)
+
+
+H264 = _h264()
+
+
+def _name(stream):
+    """A track's name: ffmpeg 9 writes it as "name" in MP4s, older versions as "title"."""
+    tags = stream.get("tags", {})
+    return tags.get("title") or tags.get("name")
+
+
+@unittest.skipUnless(H264, "needs ffmpeg with an H.264 encoder")
+class Recording(unittest.TestCase):
+    """The whole instant-replay pipeline on any OS: a generated test picture instead of the screen, and tones
+    instead of Windows' sound capture. Records a few seconds, saves a clip and checks what's in it."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cliptrove-rec-")
+        self.saved = []
+        video = [("test", "color=c=red:s=320x180:r={fps},format=yuv420p", ["-c:v", H264, "-b:v", "{rate}M"])]
+        for p in (mock.patch.object(recorder, "VIDEO", video),
+                  mock.patch.object(recorder, "supported", return_value=True),
+                  mock.patch.object(recorder, "find_chat", return_value=4242),
+                  mock.patch.object(wasapi, "Track", _FakeTrack),
+                  mock.patch.object(wasapi, "Mixer", _FakeTrack)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.rec = recorder.Recorder(support.FFMPEG, on_saved=self.saved.append)
+        self.addCleanup(self.rec.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def probe(self, path):
+        out = subprocess.run([support.FFPROBE, "-v", "error", "-show_entries",
+                              "format=duration:stream=codec_type:stream_tags=title,name", "-of", "json", path],
+                             capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+
+    def test_record_and_save_a_clip(self):
+        with self.assertRaises(RuntimeError):
+            self.rec.save()  # not recording yet
+        self.rec.start({"enabled": True, "seconds": 3, "keep": 10, "fps": 30, "rate": 5, "folder": self.tmp,
+                        "split": True, "chatApp": "discord", "mic": True})
+        self.assertEqual((self.rec.status()["state"], self.rec.method), ("on", "test"))  # found by trying it
+        deadline = time.monotonic() + 30
+        while self.rec.status()["buffered"] < 5 and time.monotonic() < deadline:
+            time.sleep(0.2)
+        self.assertGreaterEqual(self.rec.status()["buffered"], 5)
+        self.assertEqual(set(self.rec.levels()["levels"]), {"Game", "Chat", "Mic"})
+
+        path = self.rec.save(3, game="Neon Drift")
+        self.assertEqual(self.saved, [path])
+        self.assertEqual(os.path.dirname(path), os.path.join(self.tmp, "Neon Drift"))
+        self.assertTrue(os.path.basename(path).startswith("Neon Drift "))
+        info = self.probe(path)
+        self.assertAlmostEqual(float(info["format"]["duration"]), 3, delta=1.1)  # starts on the keyframe before
+        streams = info["streams"]
+        self.assertEqual([s["codec_type"] for s in streams], ["video", "audio", "audio", "audio"])
+        self.assertEqual([_name(s) for s in streams[1:]], ["Game", "Chat", "Mic"])
+        self.assertEqual(self.rec.status()["lastClip"]["game"], "Neon Drift")
+
+        self.rec.stop()
+        self.assertEqual(self.rec.status()["state"], "off")
+        with self.assertRaises(RuntimeError):
+            self.rec.save()
+
+    def test_without_a_chat_track_or_mic(self):
+        self.rec.start({"enabled": True, "seconds": 2, "keep": 10, "fps": 30, "rate": 5, "folder": self.tmp,
+                        "split": False, "mic": False, "method": "test"})
+        deadline = time.monotonic() + 30
+        while self.rec.status()["buffered"] < 3 and time.monotonic() < deadline:
+            time.sleep(0.2)
+        streams = self.probe(self.rec.save(2, game="Orbit"))["streams"]
+        self.assertEqual([_name(s) for s in streams if s["codec_type"] == "audio"], ["Game"])
+
+    def test_a_graphics_card_that_cant_record(self):
+        with mock.patch.object(recorder, "VIDEO", [("none", "nullsrc=s=16x16,nosuchfilter", ["-c:v", H264])]):
+            with self.assertRaises(RuntimeError):
+                self.rec.start({"enabled": True, "folder": self.tmp})
+        self.assertEqual(self.rec.status()["state"], "error")
