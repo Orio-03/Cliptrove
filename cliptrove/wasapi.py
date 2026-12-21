@@ -10,6 +10,7 @@ silence, so the three stay in step with each other and with the video."""
 import array
 import ctypes
 import math
+import operator
 import os
 import sys
 import threading
@@ -263,9 +264,14 @@ def _device_id(dev):
     return text
 
 
-def app_pid(names):
+def app_pid(names, procs=None):
     """The process ID of the app's first process (the parent of its others), or None when it isn't running.
     Process loopback follows a process and its children, so that's the one to point it at."""
+    return root_process(procs if procs is not None else processes(), {n.lower() for n in names})
+
+
+def processes():
+    """Every running process: {pid: (exe name in lower case, parent pid)}."""
     from ctypes import wintypes
 
     class PROCESSENTRY32W(ctypes.Structure):
@@ -291,7 +297,7 @@ def app_pid(names):
             ok = kernel32.Process32NextW(snap, ctypes.byref(e))
     finally:
         kernel32.CloseHandle(snap)
-    return root_process(procs, {n.lower() for n in names})
+    return procs
 
 
 def root_process(procs, names):
@@ -301,14 +307,99 @@ def root_process(procs, names):
     return min(roots) if roots else None
 
 
+IID_IAudioSessionManager2 = _guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
+IID_IAudioSessionControl2 = _guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d")
+# Programs that play sound only to pass a microphone on (SteelSeries Sonar plays your processed mic into its
+# virtual "Microphone" device, NVIDIA Broadcast and others do the same): never part of the Game track.
+NOT_GAME = {"audiodg.exe", "steelseriessonar.exe", "nvidia broadcast.exe", "krisp.exe", "voicemeeter.exe",
+            "voicemeeterpro.exe", "voicemeeter8.exe", "voicemeeter8x64.exe", "voicemod.exe", "system", "idle"}
+MIC_WORDS = ("microphone", "mic ", "cable input", "virtual mic")
+
+
+def sessions():
+    """Programs with sound open on any playback device: [(pid, device name, playing now)]."""
+    kernel32, ole32, mmdevapi = _api()
+    try:
+        ole32.CoInitializeEx(None, 0)
+    except OSError:
+        pass
+    P = ctypes.POINTER
+    out = []
+    enum = ctypes.c_void_p()
+    ole32.CoCreateInstance(ctypes.byref(CLSID_MMDeviceEnumerator), None, 0x17, ctypes.byref(IID_IMMDeviceEnumerator),
+                           ctypes.byref(enum))
+    try:
+        for dev_id, dev_name, _ in devices(_RENDER):
+            dev, mgr, it = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+            try:
+                _method(enum, 5, ctypes.c_wchar_p, P(ctypes.c_void_p))(enum, dev_id, ctypes.byref(dev))
+                _method(dev, 3, P(_GUID), ctypes.c_uint, ctypes.c_void_p, P(ctypes.c_void_p))(
+                    dev, ctypes.byref(IID_IAudioSessionManager2), 0x17, None, ctypes.byref(mgr))
+                _method(mgr, 5, P(ctypes.c_void_p))(mgr, ctypes.byref(it))
+                count = ctypes.c_int()
+                _method(it, 3, P(ctypes.c_int))(it, ctypes.byref(count))
+                for i in range(count.value):
+                    ctl, ctl2 = ctypes.c_void_p(), ctypes.c_void_p()
+                    try:
+                        _method(it, 4, ctypes.c_int, P(ctypes.c_void_p))(it, i, ctypes.byref(ctl))
+                        state, pid = ctypes.c_int(), ctypes.c_uint()
+                        _method(ctl, 3, P(ctypes.c_int))(ctl, ctypes.byref(state))
+                        _method(ctl, 0, P(_GUID), P(ctypes.c_void_p))(ctl, ctypes.byref(IID_IAudioSessionControl2),
+                                                                      ctypes.byref(ctl2))
+                        _method(ctl2, 14, P(ctypes.c_uint))(ctl2, ctypes.byref(pid))
+                        out.append((pid.value, dev_name, state.value == 1))  # AudioSessionStateActive
+                    except OSError:
+                        pass
+                    finally:
+                        _release(ctl2)
+                        _release(ctl)
+            except OSError:
+                pass
+            finally:
+                _release(it)
+                _release(mgr)
+                _release(dev)
+    finally:
+        _release(enum)
+    return out
+
+
+def _tree_of(pid, procs, roots):
+    """The first of `roots` that pid is, or descends from (None if none)."""
+    seen = set()
+    while pid and pid not in seen:
+        if pid in roots:
+            return pid
+        seen.add(pid)
+        pid = procs.get(pid, ("", 0))[1]
+    return None
+
+
+def game_apps(procs, playing, leave_out):
+    """Which programs make up the Game track: of the programs `playing` [(pid, device name)], those that aren't in
+    one of the `leave_out` process trees (the chat app, Cliptrove), don't only play into a microphone device, and
+    aren't known mic tools. Only the top of each family is kept, as recording a program records its children."""
+    found = set()
+    for pid, device in playing:
+        if pid in (0, 4) or pid not in procs:
+            continue  # Windows itself, or a closed program whose sound session Windows keeps around for a while
+        exe = procs[pid][0]
+        if exe in NOT_GAME or exe.startswith("steelseries"):
+            continue
+        if any(w in device.lower() + " " for w in MIC_WORDS) or _tree_of(pid, procs, set(leave_out)):
+            continue
+        found.add(pid)
+    return {pid for pid in found if _tree_of(procs.get(pid, ("", 0))[1], procs, found) is None}
+
+
 class Timeline:
     """Keeps a track on the shared clock: sound goes where its timestamp says (gaps become silence, overlaps are
     dropped), so it stays in step even when nothing plays for a while."""
     TOLERANCE = RATE // 100  # 10 ms of jitter is left alone
     IDLE_LAG = RATE // 10  # with nothing playing, silence is added up to 100 ms behind now
 
-    def __init__(self, start, write):
-        self.start, self.write, self.frames = start, write, 0
+    def __init__(self, start, write, frames=0):
+        self.start, self.write, self.frames = start, write, frames  # frames: where on the clock it begins
 
     def _index(self, hns):
         return (hns - self.start) * RATE // HNS
@@ -428,11 +519,152 @@ class Track(threading.Thread):
             kernel32.CloseHandle(event)
 
 
+def mix(chunks, frames):
+    """Adds up equal-length pieces of 16-bit sound, holding anything too loud at the maximum."""
+    silence = bytes(frames * FRAME)
+    chunks = [c for c in chunks if c != silence]  # most programs are quiet most of the time
+    if not chunks:
+        return silence
+    if len(chunks) == 1:
+        return chunks[0]
+    total = array.array("h", chunks[0]).tolist()
+    for c in chunks[1:]:
+        total = list(map(operator.add, total, array.array("h", c)))
+    if max(total) > 32767 or min(total) < -32768:
+        total = [32767 if x > 32767 else -32768 if x < -32768 else x for x in total]
+    return array.array("h", total).tobytes()
+
+
+class _Part:
+    """One program's sound inside the Game mix, waiting to be added in."""
+
+    def __init__(self, base):
+        self.buf, self.base, self.lock = bytearray(), base, threading.Lock()  # buf[0] is frame `base` on the clock
+        self.track, self.last_played = None, time.monotonic()
+
+    def write(self, data):
+        with self.lock:
+            self.buf += data
+
+    def skip(self, frames):
+        """A quiet gap of `frames` before the next sound."""
+        with self.lock:
+            if self.buf:
+                self.buf += bytes(frames * FRAME)
+            else:
+                self.base += frames
+
+    def take(self, pos, frames):
+        """Frames pos..pos+frames (silence for any not there yet)."""
+        with self.lock:
+            off = (pos - self.base) * FRAME
+            lead = bytes(min(-off, frames * FRAME)) if off < 0 else b""  # its sound starts partway in
+            off = max(0, off)
+            data = bytes(self.buf[off:off + frames * FRAME - len(lead)])
+            used = min(len(self.buf), off + len(data))
+            del self.buf[:used]
+            self.base += used // FRAME
+        out = lead + data
+        return out + bytes(frames * FRAME - len(out))
+
+
+class _PartTimeline(Timeline):
+    """A program's place on the clock inside the Game mix. Quiet stretches aren't filled with silence (the mix
+    treats anything missing as silence): the program's next sound just goes further along."""
+
+    def __init__(self, start, part, frames):
+        super().__init__(start, part.write, frames)
+        self.part = part
+
+    def idle(self, now):
+        pass
+
+    def _silence(self, frames):
+        self.part.skip(frames)
+        self.frames += frames
+
+
+class Mixer(threading.Thread):
+    """The Game track: every program playing sound, each recorded on its own (process loopback, "only this app")
+    and added up, except the chat app and tools that only pass a mic on. Recording "everything but the chat app"
+    can't leave out more than one program, and SteelSeries Sonar plays your mic into its virtual mic device, which
+    would put your voice on the Game track. Programs are looked for every second; any with sound open is
+    recorded, even while quiet, so the first moment it plays isn't missed."""
+    LAG = RATE * 3 // 20  # mixed 150 ms behind now, once every program's sound for that moment is in
+    KEEP = 120  # seconds a program stays recorded after its sound was last open
+
+    def __init__(self, name, source, timeline):
+        super().__init__(name=f"audio-{name}", daemon=True)
+        self.source, self.out = source, timeline
+        self.pos = timeline.frames
+        self.parts = {}
+        self.error = None
+        self._stop = threading.Event()
+        self._procs, self._procs_at, self._gone = {}, 0, set()
+
+    def stop(self):
+        self._stop.set()
+
+    def retarget(self, source):
+        self.source = source  # the chat app opened or closed: the next look picks it up
+
+    def run(self):
+        _, ole32, _ = _api()
+        try:
+            ole32.CoInitializeEx(None, 0)
+        except OSError:
+            pass
+        next_look = 0
+        while not self._stop.is_set():
+            if time.monotonic() >= next_look:
+                self._look()
+                next_look = time.monotonic() + 1
+            self._emit()
+            time.sleep(0.02)
+        for part in self.parts.values():
+            part.track.stop()
+
+    def _look(self):
+        try:
+            playing = [(pid, dev) for pid, dev, _ in sessions()]
+            # The process list is only needed again when a program shows up that isn't in it (or now and then)
+            new = {p for p, _ in playing if p and p not in self._procs} - self._gone
+            if new or time.monotonic() - self._procs_at > 10:
+                self._procs, self._procs_at = processes(), time.monotonic()
+                self._gone = {p for p, _ in playing if p not in self._procs}  # closed, session still listed
+            procs = self._procs
+        except OSError as e:
+            self.error = str(e)
+            return
+        self.error = None
+        leave_out = {p for p in (self.source[1], os.getpid()) if p}
+        wanted, now = game_apps(procs, playing, leave_out), time.monotonic()
+        for pid in wanted:
+            if pid not in self.parts:
+                part = self.parts[pid] = _Part(self.pos)
+                part.track = Track(f"game-{pid}", ("app", pid, INCLUDE), _PartTimeline(self.out.start, part, self.pos))
+                part.track.start()
+            self.parts[pid].last_played = now
+        for pid, part in list(self.parts.items()):
+            covered = _tree_of(procs.get(pid, ("", 0))[1], procs, wanted)  # now recorded with its parent
+            if pid not in procs or covered or _tree_of(pid, procs, leave_out) or now - part.last_played > self.KEEP:
+                part.track.stop()
+                del self.parts[pid]
+
+    def _emit(self):
+        frames = (now_hns() - self.out.start) * RATE // HNS - self.LAG - self.pos
+        if frames < RATE // 100:
+            return
+        self.out.write(mix([p.take(self.pos, frames) for p in self.parts.values()], frames))
+        self.pos += frames
+        self.out.frames = self.pos
+
+
 def sources(chat_pid, mic=True, mic_device=None, split=True):
     """What each track records, given the chat app's process (None when it isn't open). Without split, Game has
     everything (chat included) and there's no Chat track; without mic, no Mic track. mic_device: a device ID from
     devices(), or None for the mic Windows uses for calls."""
-    out = {"Game": ("app", chat_pid if split and chat_pid else os.getpid(), EXCLUDE)}  # everything but chat/Cliptrove
+    out = {"Game": ("mix", chat_pid if split else None)}  # every program playing, but the chat app and mic tools
     if split:
         out["Chat"] = ("app", chat_pid, INCLUDE) if chat_pid else ("silence",)
     if mic:

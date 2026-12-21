@@ -1,4 +1,5 @@
 """The recorder's parts that don't need a screen or sound card. Run with:  python -m unittest discover tests"""
+import array
 import datetime as dt
 import os
 import tempfile
@@ -115,12 +116,47 @@ class ChatApp(unittest.TestCase):
 
     def test_tracks(self):
         s = wasapi.sources(20, mic_device="{0.0.1}.{mic}")
-        self.assertEqual(s, {"Game": ("app", 20, wasapi.EXCLUDE), "Chat": ("app", 20, wasapi.INCLUDE),
+        self.assertEqual(s, {"Game": ("mix", 20), "Chat": ("app", 20, wasapi.INCLUDE),
                              "Mic": ("mic", "{0.0.1}.{mic}")})
         s = wasapi.sources(None, mic=False)  # chat app closed: its track stays, silent, so clips keep their layout
-        self.assertEqual((list(s), s["Game"][2], s["Chat"]), (["Game", "Chat"], wasapi.EXCLUDE, ("silence",)))
+        self.assertEqual((list(s), s["Game"], s["Chat"]), (["Game", "Chat"], ("mix", None), ("silence",)))
         s = wasapi.sources(20, split=False)  # not split: chat stays in Game, and there's no Chat track
-        self.assertEqual((list(s), s["Game"][1] != 20, s["Mic"]), (["Game", "Mic"], True, ("mic", None)))
+        self.assertEqual((list(s), s["Game"], s["Mic"]), (["Game", "Mic"], ("mix", None), ("mic", None)))
+
+    def test_game_apps(self):
+        procs = {1: ("explorer.exe", 0), 2: ("steam.exe", 1), 3: ("game.exe", 2), 4: ("system", 0),
+                 10: ("discord.exe", 1), 11: ("discord.exe", 10), 20: ("steelseriessonar.exe", 1),
+                 30: ("spotify.exe", 1), 40: ("broadcast.exe", 1), 50: ("python.exe", 1)}
+        playing = [(3, "Sonar - Gaming"), (2, "Speakers"), (11, "Sonar - Chat"),
+                   (20, "SteelSeries Sonar - Microphone"), (30, "Sonar - Media"), (40, "CABLE Input"), (50, "Speakers"), (99, "Speakers")]  # 99: closed
+        # Steam and its game are one family (recording Steam records the game); Discord, Sonar's mic,
+        # anything playing into a mic device, and Cliptrove itself are left out
+        self.assertEqual(wasapi.game_apps(procs, playing, {10, 50}), {2, 30})
+        self.assertEqual(wasapi.game_apps(procs, playing, {50}), {2, 11, 30})  # not split: chat (its child playing) is Game too
+
+    def test_mixing(self):
+        a = array.array("h", [1000, -1000, 30000, -30000]).tobytes()
+        b = array.array("h", [500, 500, 10000, -10000]).tobytes()
+        self.assertEqual(array.array("h", wasapi.mix([a, b], 2)).tolist(), [1500, -500, 32767, -32768])
+        self.assertEqual(wasapi.mix([a], 2), a)
+        self.assertEqual(wasapi.mix([], 2), bytes(2 * wasapi.FRAME))
+
+    def test_a_late_program_lines_up(self):
+        part = wasapi._Part(base=100)  # started recording at frame 100 of the clock
+        part.write(b"\x01" * wasapi.FRAME * 10)
+        self.assertEqual(part.take(100, 4), b"\x01" * wasapi.FRAME * 4)
+        self.assertEqual(part.take(104, 10), b"\x01" * wasapi.FRAME * 6 + bytes(wasapi.FRAME * 4))  # not in yet: silence
+        part.write(b"\x02" * wasapi.FRAME * 6)  # frames 110..115: 110..113 were already mixed as silence
+        self.assertEqual(part.take(114, 2), b"\x02" * wasapi.FRAME * 2)
+
+    def test_a_quiet_program_jumps_ahead(self):
+        part = wasapi._Part(base=0)
+        tl = wasapi._PartTimeline(0, part, 0)
+        tl.idle(10 * wasapi.HNS)  # ten quiet seconds: nothing stored
+        self.assertEqual(len(part.buf), 0)
+        tl.add(b"\x03" * wasapi.FRAME * 4, wasapi.HNS)  # then sound one second in
+        self.assertEqual((part.base, len(part.buf)), (wasapi.RATE, 4 * wasapi.FRAME))
+        self.assertEqual(part.take(wasapi.RATE - 2, 4), bytes(2 * wasapi.FRAME) + b"\x03" * wasapi.FRAME * 2)
 
     def test_level_meter(self):
         lv = wasapi.Level()

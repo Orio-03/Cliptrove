@@ -167,7 +167,8 @@ class Sound:
                 if sink:
                     sink(data)
 
-            self.tracks[n] = wasapi.Track(n, srcs[n], wasapi.Timeline(self.start_hns, write))
+            kind = wasapi.Mixer if srcs[n][0] == "mix" else wasapi.Track
+            self.tracks[n] = kind(n, srcs[n], wasapi.Timeline(self.start_hns, write))
 
     def _sources(self):
         cfg = self.cfg
