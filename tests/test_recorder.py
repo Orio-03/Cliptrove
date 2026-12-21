@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from tests import support  # noqa: F401  (temporary data folder for the whole run)
-from cliptrove import hotkey, recorder, settings, wasapi
+from cliptrove import hotkey, media, recorder, settings, wasapi
 from cliptrove.names import parse_name
 
 
@@ -267,9 +267,8 @@ H264 = _h264()
 
 
 def _name(stream):
-    """A track's name: ffmpeg 9 writes it as "name" in MP4s, older versions as "title"."""
-    tags = stream.get("tags", {})
-    return tags.get("title") or tags.get("name")
+    """A track's name, read the way Cliptrove reads it (the tag it's under depends on the ffmpeg version)."""
+    return media.track_title(stream.get("tags", {}))
 
 
 @unittest.skipUnless(H264, "needs ffmpeg with an H.264 encoder")
@@ -294,7 +293,7 @@ class Recording(unittest.TestCase):
 
     def probe(self, path):
         out = subprocess.run([support.FFPROBE, "-v", "error", "-show_entries",
-                              "format=duration:stream=codec_type:stream_tags=title,name", "-of", "json", path],
+                              "format=duration:stream=codec_type:stream_tags", "-of", "json", path],
                              capture_output=True, text=True, check=True).stdout
         return json.loads(out)
 
