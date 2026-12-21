@@ -375,10 +375,23 @@ def _tree_of(pid, procs, roots):
     return None
 
 
-def game_apps(procs, playing, leave_out):
+def _skipped(pid, procs, skip):
+    """Whether the program, or one it was started by, is one of `skip` (file names, "brave.exe")."""
+    seen = set()
+    while skip and pid and pid not in seen and pid in procs:
+        if procs[pid][0] in skip:
+            return True
+        seen.add(pid)
+        pid = procs[pid][1]
+    return False
+
+
+def game_apps(procs, playing, leave_out, skip=()):
     """Which programs make up the Game track: of the programs `playing` [(pid, device name)], those that aren't in
-    one of the `leave_out` process trees (the chat app, Cliptrove), don't only play into a microphone device, and
-    aren't known mic tools. Only the top of each family is kept, as recording a program records its children."""
+    one of the `leave_out` process trees (the chat app, Cliptrove), don't only play into a microphone device,
+    aren't known mic tools and aren't left out by you (`skip`). Only the top of each family is kept, as recording a
+    program records its children."""
+    skip = set(skip)
     found = set()
     for pid, device in playing:
         if pid in (0, 4) or pid not in procs:
@@ -387,6 +400,8 @@ def game_apps(procs, playing, leave_out):
         if exe in NOT_GAME or exe.startswith("steelseries"):
             continue
         if any(w in device.lower() + " " for w in MIC_WORDS) or _tree_of(pid, procs, set(leave_out)):
+            continue
+        if _skipped(pid, procs, skip):
             continue
         found.add(pid)
     return {pid for pid in found if _tree_of(procs.get(pid, ("", 0))[1], procs, found) is None}
@@ -657,7 +672,8 @@ class Mixer(threading.Thread):
             return
         self.error = None
         leave_out = {p for p in (self.source[1], os.getpid()) if p}
-        wanted, now = game_apps(procs, playing, leave_out), time.monotonic()
+        skip = set(self.source[2]) if len(self.source) > 2 else set()
+        wanted, now = game_apps(procs, playing, leave_out, skip), time.monotonic()
         for pid in wanted:
             if pid not in self.parts:
                 part = self.parts[pid] = _Part(self.pos)
@@ -666,7 +682,8 @@ class Mixer(threading.Thread):
             self.parts[pid].last_played = now
         for pid, part in list(self.parts.items()):
             covered = _tree_of(procs.get(pid, ("", 0))[1], procs, wanted)  # now recorded with its parent
-            if pid not in procs or covered or _tree_of(pid, procs, leave_out) or now - part.last_played > self.KEEP:
+            if pid not in procs or covered or _tree_of(pid, procs, leave_out) or _skipped(pid, procs, skip) or \
+                    now - part.last_played > self.KEEP:
                 part.track.stop()
                 del self.parts[pid]
 
@@ -679,15 +696,27 @@ class Mixer(threading.Thread):
         self.out.frames = self.pos
 
 
-def sources(chat_pid, mic=True, mic_device=None, split=True):
+def sources(chat_pid, mic=True, mic_device=None, split=True, skip=()):
     """What each track records, given the chat app's process (None when it isn't open). Without split, Game has
     everything (chat included) and there's no Chat track; without mic, no Mic track. mic_device: a device ID from
-    devices(), or None for the mic Windows uses for calls."""
-    out = {"Game": ("mix", chat_pid if split else None)}  # every program playing, but the chat app and mic tools
+    devices(), or None for the mic Windows uses for calls. skip: programs ("brave.exe") left out of Game."""
+    # Game: every program playing, but the chat app, mic tools and the programs you left out
+    out = {"Game": ("mix", chat_pid if split else None, tuple(sorted(skip)))}
     if split:
         out["Chat"] = ("app", chat_pid, INCLUDE) if chat_pid else ("silence",)
     if mic:
         out["Mic"] = ("mic", mic_device or None)
+    return out
+
+
+def sound_programs():  # needs Windows
+    """Programs with sound open now that could be on the Game track: {file name ("brave.exe"): playing now}."""
+    procs, out = processes(), {}
+    for pid, _, active in sessions():
+        exe = procs.get(pid, ("", 0))[0]
+        if pid in (0, 4) or not exe or exe in NOT_GAME or exe.startswith("steelseries") or pid == os.getpid():
+            continue
+        out[exe] = out.get(exe, False) or active
     return out
 
 

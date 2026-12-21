@@ -77,10 +77,10 @@ class App:
             self.recorder.stop()
             return
         if self.recorder.state == "on" and self.recorder.cfg != cfg:
-            live = ("seconds", "popup", "hotkey", "audioSetupDone")  # used when saving: no need to start again
+            live = ("seconds", "popup", "hotkey", "audioSetupDone", "gameSkip")  # no need to start again for these
             if {k: v for k, v in self.recorder.cfg.items() if k not in live} == \
                     {k: v for k, v in cfg.items() if k not in live}:
-                self.recorder.cfg = dict(cfg)
+                self.recorder.update(dict(cfg))
             else:
                 self.recorder.stop()  # settings changed: start again with the new ones
         try:
@@ -141,7 +141,18 @@ class App:
         except OSError:
             mics = []
         return {"supported": True, "chatApps": wasapi.chat_apps(), "mics": mics,
-                "settings": self.library.cfg["recording"]}
+                "programs": self.programs(), "settings": self.library.cfg["recording"]}
+
+    def programs(self):
+        """Programs that can be left out of the Game track: those with sound open now, and those already left out."""
+        try:
+            found = wasapi.sound_programs() if wasapi.supported() else {}
+        except OSError:
+            found = {}
+        chat = {n.lower() for n in wasapi.CHAT_APPS.get(self.library.cfg["recording"]["chatApp"], [])}
+        names = (set(found) - chat) | set(self.library.cfg["recording"]["gameSkip"])
+        return sorted(({"exe": e, "name": recorder.program_name(e), "playing": found.get(e, False)} for e in names),
+                      key=lambda p: p["name"].lower())
 
     def start_audio_check(self, body):
         cfg = dict(self.library.cfg["recording"])

@@ -8,11 +8,13 @@ How it fits together:
 - The video's clock starts when ffmpeg's capture starts, a little after the sound's. Cliptrove works out the gap
   from when each piece is finished, and makes up for it when it saves a clip, so sound and picture line up.
 """
+import collections
 import csv
 import ctypes
 import datetime as dt
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -41,14 +43,15 @@ VIDEO = [
 ]
 FILTERS = ("vsrc_amf", "ddagrab", "hwdownload")  # checked in the bundled ffmpeg by the Windows smoke test
 DEFAULTS = {"enabled": False, "seconds": 30, "keep": 120, "fps": 60, "rate": 40, "monitor": 0, "hotkey": "Alt+F10",
-            "split": True, "chatApp": "discord", "mic": True, "micDevice": "", "audioSetupDone": False, "popup": True, "folder": "",
-            "method": ""}
+            "split": True, "chatApp": "discord", "mic": True, "micDevice": "", "audioSetupDone": False, "popup": True,
+            "gameSkip": [], "folder": "", "method": ""}
+EXE = re.compile(r"^[\w .()+&'-]{1,80}\.exe$")
 
 
 def normalize(cfg):
     """The recording settings, with anything missing or out of range set to its default."""
     cfg = cfg if isinstance(cfg, dict) else {}
-    out = dict(DEFAULTS)
+    out = dict(DEFAULTS, gameSkip=[])
 
     def num(key, lo, hi):
         v = cfg.get(key)
@@ -76,6 +79,9 @@ def normalize(cfg):
         out["micDevice"] = cfg["micDevice"]  # empty: the mic Windows uses for calls
     if cfg.get("method") in [v[0] for v in VIDEO]:
         out["method"] = cfg["method"]  # the way of recording the screen that worked last time: not tried again
+    if isinstance(cfg.get("gameSkip"), list):  # programs left out of the Game track, by file name ("brave.exe")
+        names = [n.strip().lower() for n in cfg["gameSkip"] if isinstance(n, str) and EXE.match(n.strip())]
+        out["gameSkip"] = sorted(set(names))[:40]
     if isinstance(cfg.get("folder"), str) and cfg["folder"].strip():
         out["folder"] = os.path.normpath(cfg["folder"].strip())
     return out
@@ -90,9 +96,29 @@ def supported():
     return sys.platform == "win32"
 
 
+# Programs whose window title isn't a game's name (a web page, a chat, a song): a clip saved while one of them is in
+# front is named after the last game you were in, else after the program. Keys: program file names, no ".exe".
+APPS = {"brave": "Brave", "chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox", "opera": "Opera",
+        "opera_gx": "Opera GX", "vivaldi": "Vivaldi", "arc": "Arc", "discord": "Discord", "discordptb": "Discord",
+        "discordcanary": "Discord", "teamspeak": "TeamSpeak", "ts3client_win64": "TeamSpeak", "spotify": "Spotify",
+        "steam": "Steam", "steamwebhelper": "Steam", "epicgameslauncher": "Epic Games", "battle.net": "Battle.net",
+        "obs64": "OBS", "steelseriesgg": "SteelSeries GG", "steelseriessonar": "SteelSeries GG", "vlc": "VLC",
+        "microsoft.media.player": "Media Player", "code": "VS Code", "windowsterminal": "Terminal",
+        "notepad": "Notepad", "whatsapp": "WhatsApp", "telegram": "Telegram", "slack": "Slack", "claude": "Claude",
+        "pythonw": "Cliptrove", "python": "Cliptrove", "amdrsserv": "AMD Software", "radeonsoftware": "AMD Software",
+        "msedgewebview2": "Apps shown with Edge WebView", "nvidia app": "NVIDIA App", "medal": "Medal"}
+NOT_A_GAME = ("explorer", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "lockapp", "")
+
+
 def foreground_game():
-    """A name for what's being played: the title of the window in front (most games put their name there), or
-    its program's name. None for the desktop and Explorer."""
+    """A name for what's in front: its window title (most games put their name there), or its program's name.
+    None for the desktop and Explorer."""
+    fg = foreground()
+    return game_name(*fg) if fg else None
+
+
+def foreground():  # needs Windows
+    """(title, program name without ".exe") of the window in front, or None."""
     if sys.platform != "win32":
         return None
     from ctypes import wintypes
@@ -113,12 +139,24 @@ def foreground_game():
         if kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
             exe = os.path.splitext(os.path.basename(path.value))[0]
         kernel32.CloseHandle(handle)
-    return game_name(title, exe)
+    return title, exe
+
+
+def program_name(exe):
+    """A program's name to show: "brave.exe" -> "Brave"."""
+    stem = exe[:-4] if exe.lower().endswith(".exe") else exe
+    return APPS.get(stem.lower()) or stem
+
+
+def is_app(exe):
+    return exe.lower() in APPS or exe.lower() in NOT_A_GAME
 
 
 def game_name(title, exe):
-    if exe.lower() in ("explorer", "searchhost", "startmenuexperiencehost", "shellexperiencehost", ""):
+    if exe.lower() in NOT_A_GAME:
         return None
+    if exe.lower() in APPS:
+        return APPS[exe.lower()]
     for name in (title, exe):
         name = clean_game(" ".join(name.replace("™", "").replace("®", "").split()))
         if name:
@@ -173,20 +211,19 @@ class Sound:
     def _sources(self):
         cfg = self.cfg
         split = cfg["split"] and cfg["chatApp"] != "none"  # no chat app picked: no Chat track
-        return wasapi.sources(self.chat_pid, cfg["mic"], cfg["micDevice"], split)
+        return wasapi.sources(self.chat_pid, cfg["mic"], cfg["micDevice"], split, cfg.get("gameSkip", ()))
 
     def start(self):
         for t in self.tracks.values():
             t.start()
 
     def follow_chat(self):
-        pid = find_chat(self.cfg)
-        if pid != self.chat_pid:
-            self.chat_pid = pid
-            srcs = self._sources()
-            for n in ("Game", "Chat"):
-                if n in self.tracks:
-                    self.tracks[n].retarget(srcs[n])
+        """Point Game and Chat at the chat app as it opens and closes, and at the programs left out of Game."""
+        self.chat_pid = find_chat(self.cfg)
+        srcs = self._sources()
+        for n in ("Game", "Chat"):
+            if n in self.tracks and self.tracks[n].source != srcs[n]:
+                self.tracks[n].retarget(srcs[n])
 
     def read_levels(self):
         return {n: lv.read() for n, lv in self.levels.items()}
@@ -336,6 +373,7 @@ class Recorder:
         self.lock = threading.RLock()
         self.state, self.error, self.method = "off", None, None
         self.last_clip = self.last_error = None
+        self.games = collections.deque(maxlen=400)  # (time, name) of games seen in front while recording
         self.proc = None
         self.sound, self.feeds = None, {}
         self.pieces = None
@@ -444,10 +482,36 @@ class Recorder:
                 return
             if self.pieces.poll(wasapi.now_hns()):
                 self.pieces.prune(self.cfg["keep"])
-            if self.cfg["split"] and time.monotonic() - last_chat_check > 3:
+            if time.monotonic() - last_chat_check > 3:
                 last_chat_check = time.monotonic()
-                self.sound.follow_chat()
+                self.sound.follow_chat()  # the chat app opening and closing, and programs left out of Game
+                self.note_game(foreground())
             time.sleep(0.02)
+
+    def note_game(self, fg, now=None):
+        """Remember the game in front (fg: (title, program) or None), to name clips saved from another program."""
+        if fg and not is_app(fg[1]):
+            name = game_name(*fg)
+            if name and (not self.games or self.games[-1][1] != name):
+                self.games.append((now or time.monotonic(), name))
+            elif name:
+                self.games[-1] = (now or time.monotonic(), name)
+
+    def clip_game(self, fg, seconds, now=None):
+        """The name for a clip saved now: the game in front, else the last game in front during the clip (you
+        tabbed out to a browser or Discord to save it), else the program in front."""
+        name = game_name(*fg) if fg else None
+        if fg and name and not is_app(fg[1]):
+            return name
+        since = (now or time.monotonic()) - seconds - 5
+        recent = [n for t, n in self.games if t >= since]
+        return recent[-1] if recent else name
+
+    def update(self, cfg):
+        """New settings that don't need a fresh start (clip length, popup, shortcut, programs left out of Game)."""
+        self.cfg = cfg
+        if self.sound:
+            self.sound.cfg = cfg
 
     def _ffmpeg_log(self):
         try:
@@ -515,7 +579,7 @@ class Recorder:
             start = keyframe_before(pieces.done, max(pieces.done[0][1], end - seconds))
             using = pieces.covering(start, end)
             folder = cfg["folder"] or default_folder()
-            game = game or foreground_game()
+            game = game or self.clip_game(foreground(), seconds)
             out_dir = os.path.join(folder, safe_name(game)) if game else folder
             os.makedirs(out_dir, exist_ok=True)
             out = os.path.join(out_dir, clip_name(game, when))

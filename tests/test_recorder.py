@@ -30,6 +30,12 @@ class Settings(unittest.TestCase):
         self.assertEqual((cfg["chatApp"], cfg["method"]), ("discord", ""))
         self.assertEqual(recorder.normalize({"seconds": 90, "keep": 60})["keep"], 90)  # keeps at least one clip
 
+    def test_programs_left_out_of_game(self):
+        self.assertEqual(recorder.normalize({})["gameSkip"], [])
+        cfg = recorder.normalize({"gameSkip": ["Brave.exe", "spotify.exe", "brave.exe", "../evil", 5, "x" * 200 + ".exe"]})
+        self.assertEqual(cfg["gameSkip"], ["brave.exe", "spotify.exe"])  # file names only, once each
+        self.assertIsNot(recorder.normalize({})["gameSkip"], recorder.DEFAULTS["gameSkip"])  # never shared
+
     def test_popup_setting(self):
         self.assertTrue(recorder.normalize({})["popup"])  # on unless turned off
         self.assertFalse(recorder.normalize({"popup": False})["popup"])
@@ -135,12 +141,14 @@ class ChatApp(unittest.TestCase):
 
     def test_tracks(self):
         s = wasapi.sources(20, mic_device="{0.0.1}.{mic}")
-        self.assertEqual(s, {"Game": ("mix", 20), "Chat": ("app", 20, wasapi.INCLUDE),
+        self.assertEqual(s, {"Game": ("mix", 20, ()), "Chat": ("app", 20, wasapi.INCLUDE),
                              "Mic": ("mic", "{0.0.1}.{mic}")})
         s = wasapi.sources(None, mic=False)  # chat app closed: its track stays, silent, so clips keep their layout
-        self.assertEqual((list(s), s["Game"], s["Chat"]), (["Game", "Chat"], ("mix", None), ("silence",)))
+        self.assertEqual((list(s), s["Game"], s["Chat"]), (["Game", "Chat"], ("mix", None, ()), ("silence",)))
         s = wasapi.sources(20, split=False)  # not split: chat stays in Game, and there's no Chat track
-        self.assertEqual((list(s), s["Game"], s["Mic"]), (["Game", "Mic"], ("mix", None), ("mic", None)))
+        self.assertEqual((list(s), s["Game"], s["Mic"]), (["Game", "Mic"], ("mix", None, ()), ("mic", None)))
+        s = wasapi.sources(20, skip={"spotify.exe", "brave.exe"})
+        self.assertEqual(s["Game"], ("mix", 20, ("brave.exe", "spotify.exe")))
 
     def test_game_apps(self):
         procs = {1: ("explorer.exe", 0), 2: ("steam.exe", 1), 3: ("game.exe", 2), 4: ("system", 0),
@@ -152,6 +160,21 @@ class ChatApp(unittest.TestCase):
         # anything playing into a mic device, and Cliptrove itself are left out
         self.assertEqual(wasapi.game_apps(procs, playing, {10, 50}), {2, 30})
         self.assertEqual(wasapi.game_apps(procs, playing, {50}), {2, 11, 30})  # not split: chat (its child playing) is Game too
+        # programs you left out, and anything they started
+        self.assertEqual(wasapi.game_apps(procs, playing, {10, 50}, {"spotify.exe"}), {2})
+        self.assertEqual(wasapi.game_apps(procs, playing, {10, 50}, {"steam.exe"}), {30})
+
+    def test_game_track_follows_the_left_out_list(self):
+        cfg = recorder.normalize({"gameSkip": []})
+        with mock.patch.object(recorder, "find_chat", return_value=None):
+            sound = recorder.Sound(cfg)
+            game = mock.Mock(source=sound._sources()["Game"])
+            sound.tracks = {"Game": game}
+            sound.follow_chat()
+            game.retarget.assert_not_called()  # nothing changed
+            sound.cfg = recorder.normalize({"gameSkip": ["brave.exe"]})
+            sound.follow_chat()
+        game.retarget.assert_called_once_with(("mix", None, ("brave.exe",)))
 
     def test_device_clocks(self):
         fix, ms = wasapi.ClockFix(), wasapi.HNS // 1000
@@ -220,6 +243,25 @@ class Names(unittest.TestCase):
         self.assertEqual(recorder.game_name("", "cs2"), "cs2")
         self.assertEqual(recorder.game_name("Rocket League®", "RocketLeague"), "Rocket League")
         self.assertIsNone(recorder.game_name("Program Manager", "explorer"))
+        # a browser or chat app: its name, never the page or chat in its title
+        self.assertEqual(recorder.game_name("(15) Some video - YouTube - Brave", "brave"), "Brave")
+        self.assertEqual(recorder.game_name("#general | My server - Discord", "Discord"), "Discord")
+        self.assertEqual(recorder.program_name("msedge.exe"), "Edge")
+        self.assertEqual(recorder.program_name("eldenring.exe"), "eldenring")
+
+    def test_clip_named_after_the_last_game(self):
+        rec = recorder.Recorder("ffmpeg")
+        rec.note_game(("VALORANT", "VALORANT-Win64-Shipping"), now=100)
+        rec.note_game(("A page - Brave", "brave"), now=110)  # not a game: not noted
+        self.assertEqual(rec.clip_game(("VALORANT", "VALORANT-Win64-Shipping"), 30, now=112), "VALORANT")
+        # saved from the browser or the desktop: the game played during the clip
+        self.assertEqual(rec.clip_game(("A page - Brave", "brave"), 30, now=120), "VALORANT")
+        self.assertEqual(rec.clip_game(("Program Manager", "explorer"), 30, now=120), "VALORANT")
+        # no game during the clip: the program in front, or nothing for the desktop
+        self.assertEqual(rec.clip_game(("A page - Brave", "brave"), 30, now=500), "Brave")
+        self.assertIsNone(rec.clip_game(("Program Manager", "explorer"), 30, now=500))
+        rec.note_game(("Rocket League", "RocketLeague"), now=490)
+        self.assertEqual(rec.clip_game(None, 30, now=500), "Rocket League")
 
 
 if __name__ == "__main__":
