@@ -208,6 +208,20 @@ td.when{white-space:nowrap;color:var(--muted)}
 .cbtn.main .ic{width:20px;height:20px}
 .ctime{margin-left:10px;font-variant-numeric:tabular-nums;font-size:13px;white-space:nowrap}
 .ctime .dim{color:#8c8c8c}
+.cvol{display:flex;align-items:center;position:relative}
+.cvol input{width:84px;margin:0 6px 0 0;accent-color:var(--accent);cursor:pointer}
+/* A narrow player: fewer gaps, and the volume slider pops up above the mute button instead of sitting in the row */
+.controls{container-type:inline-size}
+@container (max-width:700px){
+  .crow{gap:0}
+  .cbtn{width:32px}
+  .ctime{margin-left:4px;font-size:12px}
+  .cspeed{margin:0 2px;padding:5px 4px}
+  .cvol input{position:absolute;bottom:100%;right:0;width:110px;margin:0;padding:10px 12px;box-sizing:content-box;background:#161616;border:1px solid #2b2b2b;border-radius:10px;opacity:0;pointer-events:none;transition:opacity .12s;z-index:5}
+  .cvol:hover input,.cvol:focus-within input{opacity:1;pointer-events:auto}
+}
+.btn.danger{color:var(--bad)}
+.btn.danger:hover:not(:disabled){border-color:color-mix(in srgb,var(--bad) 45%,transparent);background:color-mix(in srgb,var(--bad) 10%,transparent)}
 .cspeed{background:#161616;border:1px solid #2b2b2b;color:#d9d9d9;border-radius:8px;padding:5px 8px;margin:0 4px;cursor:pointer;color-scheme:dark;outline:none}
 .pmain:fullscreen{background:#000}
 .pside{display:flex;flex-direction:column;min-height:0;min-width:0;border-left:1px solid var(--line);background:var(--panel)}

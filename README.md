@@ -128,7 +128,7 @@ The home page plays your newest clips, with a tile for every game below. Hover o
 
 Click any clip to open the player.
 
-- **Audio:** each recorded track has its own volume slider. Cliptrove remembers your levels for that clip.
+- **Audio:** each recorded track has its own volume slider. Cliptrove remembers your levels for that clip. The slider next to the mute button sets the overall volume for every clip, and stays where you leave it.
 - **Waveforms:** under the video, each track (Game, Chat, Mic) has a lane showing its waveform, in its own color. A lane grows and shrinks with its slider, so you can see your mix. Click a lane to jump there. Press **W** to hide them.
 - **Trim:** drag the green handles, or press **I** and **O**. Click **Keep this trim** so previews only play that part.
 - **Save edited copy:** saves the part you picked, with your audio mix. Choose **Original quality** or **Compressed · 18 MB**, and:
@@ -136,6 +136,7 @@ Click any clip to open the player.
   - **Fade in and out**, for the picture and the sound.
   - When it's saved, **Copy** puts the file on the clipboard: press Ctrl+V in Discord to send it.
 - **Save a still:** the camera button (or **C**) saves the frame on screen as a PNG, next to your edited copies.
+- **Delete:** moves the clip's file to the Recycle Bin (restore it from there to get the clip back). It works for saved copies too.
 
 ![The player: a waveform lane each for Game, Chat and Mic under the video, their volume sliders, and trim controls](docs/images/player.webp)
 
@@ -153,6 +154,8 @@ Click any clip to open the player.
 | S | Star |
 | R | Nickname |
 | M / F | Mute / full screen |
+| ↑ ↓ | Volume up / down |
+| Delete | Delete the clip (asks first) |
 | C | Save the frame on screen as a picture |
 | W | Show / hide the waveforms |
 | Esc | Close the player |

@@ -1528,7 +1528,10 @@ const vid = $('vid'), stage = $('stage'), tl = $('tl');
 const E = {};
 ['tlSel', 'tlPlayed', 'hIn', 'hOut', 'tlHead', 'tlTip', 'tCur', 'tDur', 'tIn', 'tOut', 'tSel', 'lnHead', 'lnBefore', 'lnAfter'].forEach(id => { E[id] = $(id); });
 const MIN_SEL = 0.2;
-let cur = null, navList = [], opener = null, sel = {a: 0, b: 0}, loop = false, lastT = 0, raf = 0, drag = null, masterMuted = false;
+let cur = null, navList = [], opener = null, sel = {a: 0, b: 0}, loop = false, lastT = 0, raf = 0, drag = null;
+// The player's overall volume and mute: all of a clip's tracks together, kept for next time
+let masterVol = clamp(+store.get('vol', '1'), 0, 1), masterMuted = store.get('muted', '0') === '1';
+if (Number.isNaN(masterVol)) masterVol = 1;
 let mix = [], actx = null, master = null, vidGain = null, extras = [], syncTimer = 0, exJob = null, exNameTouched = false;
 const dur = () => (isFinite(vid.duration) && vid.duration > 0 ? vid.duration : (cur && cur.full) || 1);
 
@@ -1731,13 +1734,16 @@ function applyGains() {
   if (actx) {
     vidGain.gain.value = gainOf(rowFor(0));
     for (const x of extras) x.gain.gain.value = gainOf(rowFor(x.stream));
-    master.gain.value = masterMuted ? 0 : 1;
+    master.gain.value = masterMuted ? 0 : masterVol;
   } else {
-    vid.volume = Math.min(1, gainOf(rowFor(0)));
+    vid.volume = Math.min(1, gainOf(rowFor(0)) * masterVol);
     vid.muted = masterMuted;
   }
-  $('bMute').innerHTML = ic(masterMuted ? 'mute' : 'vol');
-  $('bMute').classList.toggle('on', masterMuted);
+  const silent = masterMuted || masterVol === 0;
+  $('bMute').innerHTML = ic(silent ? 'mute' : 'vol');
+  $('bMute').classList.toggle('on', silent);
+  $('vol').value = masterMuted ? 0 : Math.round(masterVol * 100);
+  $('vol').title = silent ? 'Muted' : `Volume ${Math.round(masterVol * 100)}% (↑ ↓)`;
 }
 const TICON = {game: 'pad', chat: 'chat', mic: 'mic'};
 const NOTE = {wait: 'loading…', missing: 'not recorded in this clip', error: 'couldn’t load', off: 'needs ffmpeg'};
@@ -1850,7 +1856,45 @@ function togglePlay() {
     vid.play().catch(() => {});
   } else vid.pause();
 }
-function toggleMute() { masterMuted = !masterMuted; applyGains(); }
+function toggleMute() {
+  masterMuted = !masterMuted;
+  if (!masterMuted && masterVol === 0) masterVol = 0.5;
+  saveVolume();
+}
+function setVolume(v) {
+  masterVol = clamp(Math.round(v * 100) / 100, 0, 1);
+  masterMuted = masterVol === 0;
+  saveVolume();
+}
+function saveVolume() {
+  store.set('vol', String(masterVol)); store.set('muted', masterMuted ? '1' : '0');
+  applyGains();
+}
+$('vol').addEventListener('input', e => setVolume(+e.target.value / 100));
+// Delete: the file goes to the Recycle Bin (restore it from there to get the clip back)
+async function deleteClip() {
+  if (!cur) return;
+  const c = cur, name = c.title || c.file;
+  const where = c.edited ? 'This saved copy' : c.src === 'gg' ? 'The video file (and the clip in SteelSeries GG)' : 'The video file';
+  if (!confirm(`Delete “${name}”?\n\n${where} goes to the Recycle Bin. You can restore it from there.`)) return;
+  const next = neighbor(1) || neighbor(-1);
+  closePlayer();  // let go of the file first
+  let r;
+  try { r = await post('/api/delete', {id: c.id}); } catch (err) { toast(err.message, true); return; }
+  if (c.edited) await refreshEdited();
+  else {
+    const i = clips.indexOf(c);
+    if (i >= 0) clips.splice(i, 1);
+    byId.delete(c.id);
+    navList = navList.filter(x => x !== c && x !== c.id);
+    if (r.version) META.version = r.version;  // not a change to tell you about
+    render();
+    buildHero();
+  }
+  toast('Moved to the Recycle Bin');
+  if (next && byId.has(next.id)) openPlayer(next.id);
+}
+$('bDelete').onclick = deleteClip;
 function toggleFull() { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else $('pmain').requestFullscreen().catch(() => {}); }
 function setIn() { const t = vid.currentTime; if (t > sel.b - MIN_SEL) sel.b = dur(); sel.a = clamp(t, 0, sel.b - MIN_SEL); drawTL(); }
 function setOut() { const t = vid.currentTime; if (t < sel.a + MIN_SEL) sel.a = 0; sel.b = clamp(t, sel.a + MIN_SEL, dur()); drawTL(); }
@@ -2279,6 +2323,7 @@ document.addEventListener('keydown', e => {
     ',': () => { vid.pause(); seek(vid.currentTime - 1 / 30); },
     '.': () => { vid.pause(); seek(vid.currentTime + 1 / 30); },
     i: setIn, o: setOut, home: () => seek(sel.a), end: () => seek(sel.b),
+    arrowup: () => setVolume(masterVol + 0.05), arrowdown: () => setVolume(masterVol - 0.05), delete: deleteClip,
     f: toggleFull, m: toggleMute, r: startRename, s: toggleStar, c: saveStill, w: toggleWaves,
     n: () => step(1), pagedown: () => step(1), p: () => step(-1), pageup: () => step(-1),
     escape: () => { if (!document.fullscreenElement) closeClip(); },

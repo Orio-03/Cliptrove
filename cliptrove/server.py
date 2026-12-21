@@ -430,6 +430,8 @@ def make_handler(app):
                 if path == "/api/prefetch":
                     app.prefetch(cid)
                     return self.send_json({"ok": True})
+                if path == "/api/delete":
+                    return self.send_json(lib.delete(str(cid or "")))
                 if path == "/api/reveal":
                     app.reveal(cid, body.get("file"), bool(body.get("folder")))
                     return self.send_json({"ok": True})
