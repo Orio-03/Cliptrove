@@ -5,6 +5,7 @@ import os
 import time
 import unittest
 import urllib.error
+from unittest import mock
 import urllib.request
 
 import support
@@ -190,6 +191,42 @@ class Changes(unittest.TestCase):
 
     def tearDown(self):
         self.cs.close()
+
+    def test_deleting_a_clip(self):
+        clip = next(c for c in self.cs.page()["clips"] if c["file"].startswith("Orbit"))
+        path = self.cs.app.library.file_of(clip["id"])
+        with mock.patch("cliptrove.util.recycle", side_effect=os.remove) as recycle:
+            status, body = self.cs.post_json("/api/delete", {"id": clip["id"]})
+        self.assertEqual((status, body["ok"]), (200, True))
+        recycle.assert_called_once_with(path)
+        self.assertFalse(os.path.exists(path))
+        self.assertNotIn(clip["id"], {c["id"] for c in self.cs.page()["clips"]})
+        self.assertEqual(self.cs.post_json("/api/delete", {"id": clip["id"]})[0], 400)  # already gone
+
+    def test_a_deleted_clip_its_source_still_lists_stays_hidden(self):
+        # GG keeps a clip in its list after the file is deleted; it shows again if the file comes back
+        lib = self.cs.app.library
+        clip = next(c for c in self.cs.page()["clips"] if c["file"].startswith("Orbit"))
+        key, path = lib.ids[clip["id"]], lib.file_of(clip["id"])
+        keep = path + ".kept"
+        with mock.patch("cliptrove.util.recycle", side_effect=lambda p: os.replace(p, keep)):
+            lib.delete(clip["id"])
+        listed = {key: {"file": path}}
+        lib._drop_deleted(listed)
+        self.assertEqual(listed, {})
+        os.replace(keep, path)  # restored from the Recycle Bin
+        listed = {key: {"file": path}}
+        lib._drop_deleted(listed)
+        self.assertIn(key, listed)
+        self.assertNotIn(key, lib.state["deleted"])
+
+    def test_a_clip_that_cant_be_deleted(self):
+        clip = next(c for c in self.cs.page()["clips"] if c["file"].startswith("Orbit"))
+        with mock.patch("cliptrove.util.recycle", side_effect=OSError("in use")), \
+                mock.patch("cliptrove.util.time.sleep"):
+            status, body = self.cs.post_json("/api/delete", {"id": clip["id"]})
+        self.assertEqual((status, body["error"]), (500, "in use"))
+        self.assertIn(clip["id"], {c["id"] for c in self.cs.page()["clips"]})
 
     def test_a_renamed_clip_keeps_its_nickname(self):
         clips = {c["file"]: c for c in self.cs.page()["clips"]}

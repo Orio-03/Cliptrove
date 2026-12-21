@@ -171,7 +171,7 @@
             <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="0.75">0.75×</option>
             <option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
           </select>
-          <button class="cbtn" id="bMute" title="Mute everything (M)"></button>
+          <div class="cvol"><button class="cbtn" id="bMute" title="Mute everything (M)"></button><input type="range" id="vol" min="0" max="100" step="1" title="Volume (↑ ↓)" aria-label="Volume"></div>
           <button class="cbtn" id="bFull" data-ic="full" title="Full screen (F)"></button>
         </div>
       </div>
@@ -199,7 +199,7 @@
             <div class="row nowrap"><input class="input" id="gameInput" list="gameList" maxlength="80" autocomplete="off" placeholder="Which game is this?"><button class="btn sm" type="submit">Move</button></div>
             <datalist id="gameList"></datalist>
           </form>
-          <div class="pfile"><span class="mono" id="pFile"></span><button class="btn sm" id="bReveal" type="button" data-ic="folder">Show in folder</button><button class="btn sm" id="bCopy" type="button" data-ic="copy" hidden title="Copy the file, then paste it into Discord with Ctrl+V">Copy</button></div>
+          <div class="pfile"><span class="mono" id="pFile"></span><button class="btn sm" id="bReveal" type="button" data-ic="folder">Show in folder</button><button class="btn sm" id="bCopy" type="button" data-ic="copy" hidden title="Copy the file, then paste it into Discord with Ctrl+V">Copy</button><button class="btn sm danger" id="bDelete" type="button" data-ic="trash" title="Move this clip's file to the Recycle Bin (Delete)">Delete</button></div>
         </section>
         <section class="sec">
           <h3>Audio <span class="hint" id="mixHint"></span><button class="btn sm" id="mixReset" type="button" hidden>Reset levels</button></h3>

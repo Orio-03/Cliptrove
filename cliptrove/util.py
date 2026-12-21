@@ -75,6 +75,28 @@ def retry_io(action, tries=12):
             time.sleep(0.25)
 
 
+def recycle(path):
+    """Move a file to the Recycle Bin, where it can be restored from. PermissionError while something has it open."""
+    if sys.platform != "win32":
+        raise OSError("Deleting clips only works on Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    shell32 = ctypes.WinDLL("shell32")
+    shell32.SHFileOperationW.argtypes = [ctypes.POINTER(SHFILEOPSTRUCTW)]
+    # FO_DELETE; FOF_ALLOWUNDO (to the Recycle Bin) | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+    op = SHFILEOPSTRUCTW(None, 3, os.path.abspath(path) + "\0", None, 0x40 | 0x10 | 0x4 | 0x400)
+    code = shell32.SHFileOperationW(ctypes.byref(op))
+    if os.path.exists(path):
+        raise PermissionError(f"Windows couldn't move it to the Recycle Bin (error {code}). "
+                              "Close any program that has it open and try again.")
+
+
 def bundled_tools_dir():
     """Where the Windows app keeps the ffmpeg it comes with (next to Cliptrove.exe), or None when running from
     the source code."""
